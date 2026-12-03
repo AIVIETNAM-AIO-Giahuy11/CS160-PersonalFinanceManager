@@ -1,6 +1,7 @@
 #include "include\data\data.h"
 #include <fstream>
 #include <stdexcept>
+#include <filesystem>
 
 // Header (File magic + version)
 namespace {
@@ -12,7 +13,7 @@ namespace Data {
     void serializeData() {
         const std::string tempPath = SAVE_PATH + ".tmp";
         std::ofstream out(tempPath, std::ios::binary);
-        if (!out.is_open())
+        if (!out.is_open()) 
             throw std::runtime_error("Cannot open save file for writing");
         
         BinaryIO::Write<uint32_t>(out, FILE_MAGIC);
@@ -28,14 +29,20 @@ namespace Data {
 
         out.flush();
         if (!out) 
-            throw std::runtime_error("Cannot flush save file");
+            throw std::runtime_error("Cannot save data");
         out.close();
+
+        std::filesystem::rename(tempPath, SAVE_PATH);
     }
 
     void deserializeData() {
+        if (!std::filesystem::exists(SAVE_PATH)) return; //First time launching, no data
         std::ifstream in(SAVE_PATH, std::ios::binary);
         if (!in.is_open())
             throw std::runtime_error("Cannot open save file for reading");
+        if (BinaryIO::Read<uint32_t>(in) != FILE_MAGIC ||
+            BinaryIO::Read<uint32_t>(in) != FILE_VERSION) 
+            throw std::runtime_error("Cannot recognize file format");
 
         wallet.read(in);
         incomeSource.read(in);
@@ -44,6 +51,7 @@ namespace Data {
         expense.read(in);
         recurringIncome.read(in);
         recurringExpense.read(in);
+        in.close();
     }
 
     void saveIfAuto() {
