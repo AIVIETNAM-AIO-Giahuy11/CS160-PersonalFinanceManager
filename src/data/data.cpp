@@ -44,13 +44,32 @@ namespace Data {
             BinaryIO::Read<uint32_t>(in) != FILE_VERSION) 
             throw std::runtime_error("Cannot recognize file format");
 
-        wallet.read(in);
-        incomeSource.read(in);
-        expenseCategory.read(in);
-        income.read(in);
-        expense.read(in);
-        recurringIncome.read(in);
-        recurringExpense.read(in);
+        DataContainer<Wallet> tempWallet;
+        DataContainer<IncomeSource> tempIncomeSource;
+        DataContainer<ExpenseCategory> tempExpenseCategory;
+        DataContainer<Income> tempIncome;
+        DataContainer<Expense> tempExpense;
+        DataContainer<RecurringIncome> tempRecurringIncome;
+        DataContainer<RecurringExpense> tempRecurringExpense;
+
+        tempWallet.read(in);
+        tempIncomeSource.read(in);
+        tempExpenseCategory.read(in);
+        tempIncome.read(in);
+        tempExpense.read(in);
+        tempRecurringIncome.read(in);
+        tempRecurringExpense.read(in);
+        
+        if (!in) 
+            throw std::runtime_error("Cannot read data");
+        wallet = tempWallet;
+        incomeSource = tempIncomeSource;
+        expenseCategory = tempExpenseCategory;
+        income = tempIncome;
+        expense = tempExpense;
+        recurringIncome = tempRecurringIncome;
+        recurringExpense = tempRecurringExpense;
+        
         in.close();
     }
 
