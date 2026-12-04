@@ -1,17 +1,39 @@
-cmake_minimum_required(VERSION 4.2)
-
-project(PFM)
+cmake_minimum_required(VERSION 3.16)
+project(CS160_PersonalFinanceManager LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# 1. Automatically find all .cpp files inside the src/ folder
-file(GLOB_RECURSE SRC_FILES "src/*.cpp")
-
-# 2. Pass the generated list of files into the executable
-add_executable(run 
-    ${SRC_FILES}
+add_executable(pfm
+    src/main.cpp
+    src/core/Currency.cpp
+    src/core/Date.cpp
+    src/data/data.cpp
+    src/manager/WalletManager.cpp
+    src/manager/IncomeSourceManager.cpp
+    src/manager/ExpenseCategoryManager.cpp
+    src/stat/handler.cpp
+    src/service/FinanceService.cpp
+    src/service/ReportService.cpp
+    src/service/StatisticService.cpp
+    src/service/RecurringService.cpp
+    src/service/StorageService.cpp
+    src/ui/Terminal.cpp
+    src/ui/Format.cpp
+    src/ui/Display.cpp
+    src/ui/Input.cpp
+    src/ui/DashboardView.cpp
+    src/ui/MasterDataView.cpp
+    src/ui/TransactionView.cpp
+    src/ui/RecurringView.cpp
+    src/ui/ReportView.cpp
 )
 
-target_include_directories(run PRIVATE include)
+target_include_directories(pfm PRIVATE include)
+
+if(MSVC)
+    target_compile_options(pfm PRIVATE /W4)
+else()
+    target_compile_options(pfm PRIVATE -Wall -Wextra -pedantic)
+endif()
