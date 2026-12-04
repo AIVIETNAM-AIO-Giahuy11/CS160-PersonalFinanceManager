@@ -1,8 +1,10 @@
-// include/ui/TransactionView.h
 #pragma once
+#include "ui/Input.h"
 #include <string>
 
 namespace TransactionView {
-    bool recordTransaction(std::string& message);
-    bool showHistory(std::string& message);
-}
+
+InputStatus recordTransaction(bool& changed, std::string& message);
+InputStatus showHistory(bool& changed, std::string& message);
+
+} // namespace TransactionView
