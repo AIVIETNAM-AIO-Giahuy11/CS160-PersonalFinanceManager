@@ -1,17 +1,15 @@
-#ifndef Terminal_h
-#define Terminal_h
+// include/ui/Terminal.h
 #pragma once
-#include <string>
 
 namespace Terminal {
-    void start();
-    void finish();
 
-    bool isInteractive();
-    bool hasColor();
-    int width();
+// Enable ANSI color support on Windows and detect if running in a real terminal.
+void start();
 
-    void clear();
-    bool readRawLine(std::string& out); // trả về false nếu EOF (Ctrl+Z / Ctrl+D)
+// Restore terminal colors and console mode before exiting.
+void finish();
+
+bool hasColor();
+void clear();
+
 }
-#endif
