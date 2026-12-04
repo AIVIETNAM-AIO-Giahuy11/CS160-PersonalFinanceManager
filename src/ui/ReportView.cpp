@@ -1,159 +1,157 @@
-// src/ui/ReportView.cpp
 #include "ui/ReportView.h"
-#include "core/Date.h"
-#include "core/DynamicArray.h"
-#include "data/data.h"
 #include "service/FinanceService.h"
 #include "service/ReportService.h"
-#include "ui/Console.h"
+#include "service/StatisticService.h"
+#include "ui/Display.h"
+#include "ui/Format.h"
+#include <iomanip>
 #include <iostream>
-#include <string>
 
-using std::cout;
-using std::string;
-
-namespace {
-void showTotals(const ReportService::Totals& totals) {
-    Currency net = totals.net();
-    cout << "  Income  " << Format::ink(Format::money(totals.income), "income")
-         << "    Expenses  " << Format::ink(Format::money(totals.expense), "expense")
-         << "    Net  " << Format::ink(Format::money(net), net < Currency(0) ? "expense" : "accent")
-         << '\n';
+static void printAmountLine(const std::string& label, const Currency& value,
+                            ColorRole role = ColorRole::Title) {
+    Display::notice(Format::padRight(label, 22) + Format::colorize(Format::money(value), role));
 }
 
-void showBreakdown(const DynamicArray<ReportService::BreakdownItem>& items,
-                   const Currency& total, const char* role) {
-    if (items.empty()) {
-        cout << "  No entries yet.\n";
-        return;
-    }
-    for (size_t i = 0; i < items.size(); ++i) {
-        int bars = 0;
-        if (total.raw() > 0)
-            bars = static_cast<int>(10.0 * items[i].amount.raw() / total.raw() + 0.5);
+static void printTotals(const ReportService::Totals& t) {
+    printAmountLine("Total Income", t.income, ColorRole::Income);
+    printAmountLine("Total Expense", t.expense, ColorRole::Expense);
+    printAmountLine("Net Balance", t.net(), (t.net() < Currency(0)) ? ColorRole::Expense : ColorRole::Accent);
+}
 
-        string filled, empty;
-        for (int n = 0; n < bars; ++n) filled += "■";
-        for (int n = bars; n < 10; ++n) empty += "·";
-
-        cout << "  " << Format::ink(filled, role) << Format::ink(empty, "muted") << "  "
-             << items[i].name << "   " << Format::ink(Format::money(items[i].amount), role) << '\n';
+static void printComparisonBlock(const std::string& label,
+                                 const StatisticService::AmountComparison& c) {
+    Display::section(label);
+    printAmountLine("Selected month", c.current);
+    printAmountLine("Previous month", c.previous);
+    printAmountLine("Difference", c.difference);
+    if (!c.hasPercentChange) {
+        Display::notice("Percent change        N/A (previous month is 0)");
+    } else {
+        std::cout << "  Percent change        " << std::fixed << std::setprecision(2)
+                  << c.percentChange << "%\n" << std::defaultfloat;
     }
 }
 
-void runDateRangeReport() {
-    Display::section("Date range");
-    Date today = Date::today();
-    Date firstOfMonth(1, today.month(), today.year());
+// Read one or multiple years for Annual Statistics (Spec Section 4).
+static InputStatus readYearList(DynamicArray<int>& years) {
+    int count = 0;
+    InputStatus s = Input::readInt("How many years to analyze (1-10)", 1, 10, count);
+    if (s != InputStatus::Ok) return s;
 
-    Date from = Input::date("Start date", false, firstOfMonth);
-    Date defaultTo = (from > today) ? from : today;
-    Date to = Input::date("End date (inclusive)", false, defaultTo, from);
-
-    int walletFilterId = NULL_ID;
-    if (!Data::wallet.empty()) {
-        Display::section("Wallet filter");
-        cout << "  0  All wallets\n";
-        Display::itemList(Data::wallet);
-        int choice = Input::integer("Wallet number", 0, static_cast<int>(Data::wallet.size()));
-        if (choice > 0)
-            walletFilterId = Data::wallet.atIndex(static_cast<size_t>(choice - 1)).Id();
-    }
-
-    ReportService::DateRangeReport report = ReportService::buildDateRangeReport(from, to, walletFilterId);
-
-    Display::title("Date range report");
-    cout << "  " << report.from.toPaddedString() << "  ->  " << report.to.toPaddedString() << '\n';
-    Display::section(walletFilterId == NULL_ID ? "All wallets" : FinanceService::walletName(walletFilterId));
-    showTotals(report.total);
-
-    if (report.matchCount == 0)
-        Display::notice("No transactions in this date range.");
-
-    if (walletFilterId == NULL_ID && !Data::wallet.empty()) {
-        Display::section("Breakdown by wallet");
-        for (size_t i = 0; i < Data::wallet.size(); ++i) {
-            cout << "  " << Format::ink(Data::wallet.atIndex(i).Data.Name(), "title") << '\n';
-            showTotals(report.byWallet[i]);
-        }
-    }
-}
-
-bool parseYears(const string& line, DynamicArray<int>& years) {
-    years.clear();
-    const char* sep = ", \t\r\n\f\v";
-    size_t start = line.find_first_not_of(sep);
-
-    while (start != string::npos) {
-        size_t end = line.find_first_of(sep, start);
-        string token = line.substr(start, end - start);
-        if (token.size() != 4) return false;
-
+    for (int i = 0; i < count; ++i) {
         int y = 0;
-        for (char c : token) {
-            if (c < '0' || c > '9') return false;
-            y = y * 10 + (c - '0');
-        }
-        if (y < Date::MIN_YEAR || y > Date::MAX_YEAR) return false;
-
+        s = Input::readInt("Year #" + std::to_string(i + 1), Date::MIN_YEAR, Date::MAX_YEAR, y);
+        if (s != InputStatus::Ok) return s;
         years.push_back(y);
-        start = line.find_first_not_of(sep, end);
     }
-    return !years.empty();
+    return InputStatus::Ok;
 }
-
-void runAnnualReport() {
-    string defaultYear = std::to_string(Date::today().year());
-    DynamicArray<int> selectedYears;
-
-    while (true) {
-        string text = Input::line("Years, separated by commas [" + defaultYear + "]");
-        if (text.empty()) text = defaultYear;
-        if (parseYears(text, selectedYears)) break;
-        Display::problem("Enter valid 4-digit years between "
-            + std::to_string(Date::MIN_YEAR) + " and " + std::to_string(Date::MAX_YEAR)
-            + " (e.g. 2025, 2026).");
-    }
-
-    ReportService::AnnualReport report = ReportService::buildAnnualReport(selectedYears);
-
-    Display::title("Annual report");
-    Display::section("Yearly totals");
-    for (size_t i = 0; i < report.byYear.size(); ++i) {
-        cout << "  " << Format::ink("Year " + std::to_string(report.byYear[i].year), "title") << '\n';
-        showTotals(report.byYear[i].totals);
-    }
-
-    if (report.byYear.size() > 1) {
-        Display::section("Total for selected years");
-        showTotals(report.total);
-    }
-    if (report.total.income == Currency(0) && report.total.expense == Currency(0))
-        Display::notice("No transactions in the selected years.");
-
-    Display::section("Income by source  ·  " + Format::money(report.total.income));
-    showBreakdown(report.bySource, report.total.income, "income");
-
-    Display::section("Expenses by category  ·  " + Format::money(report.total.expense));
-    showBreakdown(report.byCategory, report.total.expense, "expense");
-}
-} // namespace
 
 namespace ReportView {
 
-void show() {
-    Display::title("Reports");
-    cout << "  1  Income and expenses by date range and wallet\n"
-         << "  2  Annual totals by income source and expense category\n"
-         << "  0  Back to dashboard\n";
+InputStatus show() {
+    Display::title("Reports & Statistics");
+    Display::notice("1. Time & Wallet-based Statistics (date range + per-wallet breakdown)");
+    Display::notice("2. Annual Overview & Breakdown (one or multiple years)");
+    Display::notice("3. Monthly Wallet Statistics (opening/closing balance)");
+    Display::notice("4. Compare Month with Previous Month");
+    Display::notice("0. Back");
 
-    int choice = Input::integer("Report number", 0, 2);
-    if (choice == 0) return;
+    int choice = 0;
+    InputStatus s = Input::readInt("Select report (0-4)", 0, 4, choice);
+    if (s != InputStatus::Ok || choice == 0) return s;
 
-    if (choice == 1) runDateRangeReport();
-    else runAnnualReport();
+    const Date today = Date::today();
 
-    Input::pause();
+    if (choice == 1) {
+        Date from, to;
+        int walletId = NULL_ID;
+        s = Input::readDate("From date", false, Date(1, today.month(), today.year()), Date(), from);
+        if (s != InputStatus::Ok) return s;
+        s = Input::readDate("To date", false, (today < from) ? from : today, from, to);
+        if (s != InputStatus::Ok) return s;
+        s = Input::chooseWallet("Wallet filter", true, walletId);
+        if (s != InputStatus::Ok) return s;
+
+        ReportService::DateRangeReport r = ReportService::buildDateRangeReport(from, to, walletId);
+        Display::section("DATE RANGE SUMMARY (" + from.toPaddedString() + " to " + to.toPaddedString() + ")");
+        printTotals(r.total);
+        Display::notice("Matched transactions  " + std::to_string(r.matchCount));
+
+        // Break down detailed figures by separate wallets (required by Spec Section 4).
+        Display::section("BREAKDOWN BY WALLET");
+        for (int i = 0; i < Data::wallet.size(); ++i) {
+            const IdData<Wallet>& w = Data::wallet.atIndex(static_cast<size_t>(i));
+            if (walletId != NULL_ID && w.Id() != walletId) continue;
+            const ReportService::Totals& wt = r.byWallet[static_cast<size_t>(i)];
+            std::cout << "  " << Format::padRight(Format::truncate(w.Data.Name(), 18), 20)
+                      << "In: " << Format::padRight(Format::money(wt.income), 18)
+                      << "Out: " << Format::padRight(Format::money(wt.expense), 18)
+                      << "Net: " << Format::money(wt.net()) << '\n';
+        }
+    } else if (choice == 2) {
+        DynamicArray<int> years;
+        s = readYearList(years);
+        if (s != InputStatus::Ok) return s;
+
+        ReportService::AnnualReport r = ReportService::buildAnnualReport(years);
+        Display::section("ANNUAL OVERVIEW BY YEAR");
+        for (size_t i = 0; i < r.byYear.size(); ++i) {
+            const ReportService::YearSummary& ys = r.byYear[i];
+            std::cout << "  " << ys.year << "   "
+                      << "In: " << Format::padRight(Format::money(ys.totals.income), 18)
+                      << "Out: " << Format::padRight(Format::money(ys.totals.expense), 18)
+                      << "Net: " << Format::money(ys.totals.net()) << '\n';
+        }
+        Display::section("COMBINED TOTAL (SELECTED YEARS)");
+        printTotals(r.total);
+
+        Display::section("ANNUAL INCOME BREAKDOWN BY SOURCE");
+        for (size_t i = 0; i < r.bySource.size(); ++i) {
+            printAmountLine(r.bySource[i].name, r.bySource[i].amount);
+        }
+
+        Display::section("ANNUAL EXPENSE BREAKDOWN BY CATEGORY");
+        for (size_t i = 0; i < r.byCategory.size(); ++i) {
+            printAmountLine(r.byCategory[i].name, r.byCategory[i].amount);
+        }
+    } else {
+        Date defaultMonth(1, today.month(), today.year());
+        if (choice == 3 && defaultMonth > Date()) {
+            defaultMonth = StatisticService::previousMonthStart(today);
+        }
+        Date picked;
+        int walletId = NULL_ID;
+        s = Input::readDate("Any date in report month", false, defaultMonth, Date(), picked);
+        if (s != InputStatus::Ok) return s;
+        s = Input::chooseWallet("Wallet filter", true, walletId);
+        if (s != InputStatus::Ok) return s;
+
+        if (choice == 3) {
+            StatisticService::MonthlyWalletReport r =
+                StatisticService::buildMonthlyReport(picked.month(), picked.year(), walletId);
+            Display::section("MONTHLY WALLET STATISTICS");
+            Display::notice(r.from.toPaddedString() + " to " + r.to.toPaddedString());
+            printAmountLine("Opening balance", r.openingBalance);
+            printAmountLine("Income", r.income);
+            printAmountLine("Expense", r.expense);
+            printAmountLine("Closing balance", r.closingBalance);
+        } else {
+            StatisticService::MonthlyComparison r =
+                StatisticService::compareWithPreviousMonth(picked.month(), picked.year(), walletId);
+            Display::section("MONTH COMPARISON (" + std::to_string(r.month) + "/"
+                             + std::to_string(r.year) + " vs " + std::to_string(r.previousMonth)
+                             + "/" + std::to_string(r.previousYear) + ")");
+            printComparisonBlock("Income", r.income);
+            printComparisonBlock("Expense", r.expense);
+            Display::section("Net Balance");
+            printAmountLine("Current net", r.currentNet);
+            printAmountLine("Previous net", r.previousNet);
+            Display::notice(Format::padRight("Net difference", 22) + Format::moneyRaw(r.netDifference));
+        }
+    }
+
+    return Input::pause();
 }
 
 } // namespace ReportView

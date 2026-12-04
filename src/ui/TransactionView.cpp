@@ -1,163 +1,158 @@
-// src/ui/TransactionView.cpp
 #include "ui/TransactionView.h"
 #include "core/Date.h"
 #include "data/data.h"
 #include "service/FinanceService.h"
-#include "ui/Console.h"
-#include <algorithm>
+#include "ui/Display.h"
+#include "ui/Format.h"
 #include <iostream>
 
-using std::cout;
-using std::string;
-
-namespace {
-void printTransaction(int rowNum, const FinanceService::TransactionItem& tx) {
-    string wName = FinanceService::walletName(tx.walletId);
-    string cName = tx.isIncome
+static void printTransactionRow(int rowNum, const FinanceService::TransactionItem& tx) {
+    std::string wName = FinanceService::walletName(tx.walletId);
+    std::string cName = tx.isIncome
         ? FinanceService::incomeSourceName(tx.sourceId)
         : FinanceService::expenseCategoryName(tx.sourceId);
-    string amt = (tx.isIncome ? "+" : "-") + Format::money(tx.amount);
+    std::string amt = (tx.isIncome ? "+" : "-") + Format::money(tx.amount);
 
-    cout << "  " << Format::ink(std::to_string(rowNum) + ".", "accent") << " "
-         << Format::ink(tx.date.toPaddedString(), "muted") << "   "
-         << Format::ink(amt, tx.isIncome ? "income" : "expense")
-         << "   " << cName << "  ·  " << wName;
-    if (tx.ruleId != NULL_ID) cout << Format::ink("  ↻", "accent");
-    cout << '\n';
-    if (!tx.description.empty())
-        cout << "       " << Format::ink(tx.description, "muted") << '\n';
+    ColorRole amtRole = tx.isIncome ? ColorRole::Income : ColorRole::Expense;
+    std::cout << "  " << Format::colorize(std::to_string(rowNum) + ".", ColorRole::Accent)
+              << " " << Format::colorize(tx.date.toPaddedString(), ColorRole::Muted)
+              << "  " << Format::colorize(amt, amtRole) << "  |  " << cName << "  |  " << wName;
+    if (tx.ruleId != NULL_ID) std::cout << Format::colorize(" [recurring]", ColorRole::Accent);
+    std::cout << '\n';
+    if (!tx.description.empty()) {
+        std::cout << "     " << Format::colorize("Note: " + tx.description, ColorRole::Muted) << '\n';
+    }
 }
 
-bool askTransactionFields(bool& isIncome, Date& date, int& walletId,
-                          int& sourceId, Currency& amount, string& desc,
-                          bool askType, string& message) {
+static InputStatus askFields(bool askType, bool& isIncome, Date& date, int& walletId,
+                             int& sourceId, Currency& amount, std::string& desc,
+                             std::string& message) {
     if (Data::wallet.empty()) {
         message = "Add a wallet before recording a transaction.";
-        return false;
+        return InputStatus::Cancel;
     }
-
     if (askType) {
-        Display::notice("1  Income       2  Expense       0  Back");
-        int type = Input::integer("Transaction type", 0, 2);
-        if (type == 0) return false;
+        Display::notice("1. Income    2. Expense    0. Back");
+        int type = 0;
+        InputStatus s = Input::readInt("Transaction type", 0, 2, type);
+        if (s != InputStatus::Ok) return s;
+        if (type == 0) return InputStatus::Cancel;
         isIncome = (type == 1);
     }
-
     if (isIncome && Data::incomeSource.empty()) {
-        message = "Add an income source before recording income.";
-        return false;
+        message = "Add an income source first.";
+        return InputStatus::Cancel;
     }
     if (!isIncome && Data::expenseCategory.empty()) {
-        message = "Add an expense category before recording an expense.";
-        return false;
+        message = "Add an expense category first.";
+        return InputStatus::Cancel;
     }
 
-    date = Input::date("Transaction date", false, Date::today());
-    walletId = Input::chooseItem(Data::wallet, "Wallet");
-    sourceId = isIncome
-        ? Input::chooseItem(Data::incomeSource, "Income source")
-        : Input::chooseItem(Data::expenseCategory, "Expense category");
-    amount = Input::amount();
-    desc = Input::description();
-    return true;
+    InputStatus s = Input::readDate("Transaction date", false, Date::today(), Date(), date);
+    if (s != InputStatus::Ok) return s;
+    s = Input::chooseWallet("Wallet", false, walletId);
+    if (s != InputStatus::Ok) return s;
+    s = isIncome ? Input::chooseIncomeSource("Income source", sourceId)
+                 : Input::chooseExpenseCategory("Expense category", sourceId);
+    if (s != InputStatus::Ok) return s;
+    s = Input::readAmount("Amount in VND (e.g. 50000, 50k, 1m)", amount);
+    if (s != InputStatus::Ok) return s;
+    return Input::readDescription("Description", desc);
 }
-
-bool editSelectedTransaction(const FinanceService::TransactionItem& tx, string& message) {
-    Display::title(tx.isIncome ? "Edit income" : "Edit expense");
-    bool isIncome = tx.isIncome;
-    Date date;
-    int walletId = NULL_ID, sourceId = NULL_ID;
-    Currency amount;
-    string desc;
-
-    if (!askTransactionFields(isIncome, date, walletId, sourceId, amount, desc, false, message))
-        return false;
-
-    bool ok = isIncome
-        ? FinanceService::updateIncome(tx.id, Income(date, amount, sourceId, walletId, desc, tx.ruleId))
-        : FinanceService::updateExpense(tx.id, Expense(date, amount, sourceId, walletId, desc, tx.ruleId));
-
-    message = ok ? "Transaction updated." : "Could not update this transaction.";
-    return ok;
-}
-} // namespace
 
 namespace TransactionView {
 
-bool recordTransaction(string& message) {
-    Display::title("Add transaction");
+InputStatus recordTransaction(bool& changed, std::string& message) {
+    changed = false;
+    Display::title("Add Transaction");
     bool isIncome = true;
     Date date;
     int walletId = NULL_ID, sourceId = NULL_ID;
     Currency amount;
-    string desc;
+    std::string desc;
 
-    if (!askTransactionFields(isIncome, date, walletId, sourceId, amount, desc, true, message))
-        return false;
+    InputStatus s = askFields(true, isIncome, date, walletId, sourceId, amount, desc, message);
+    if (s != InputStatus::Ok) return s;
 
     bool ok = isIncome
         ? FinanceService::addIncome(Income(date, amount, sourceId, walletId, desc))
         : FinanceService::addExpense(Expense(date, amount, sourceId, walletId, desc));
-
     if (!ok) {
-        message = "Could not record this transaction. Check the fields and transaction limit.";
-        return false;
+        message = "Could not record transaction. Check fields or transaction limit.";
+        return InputStatus::Ok;
     }
-
+    changed = true;
     message = "Recorded " + Format::money(amount)
-            + (isIncome ? " in income for " : " in expenses for ")
+            + (isIncome ? " income in " : " expense in ")
             + FinanceService::walletName(walletId) + ".";
-    return true;
+    return InputStatus::Ok;
 }
 
-bool showHistory(string& message) {
+InputStatus showHistory(bool& changed, std::string& message) {
+    changed = false;
     constexpr int PAGE_SIZE = 6;
     int page = 0;
 
     while (true) {
-        Display::title("Transaction history");
-        DynamicArray<FinanceService::TransactionItem> items = FinanceService::getAllTransactionsSorted();
-
+        Display::title("Transaction History");
+        DynamicArray<FinanceService::TransactionItem> items =
+            FinanceService::getAllTransactionsSorted();
         if (items.empty()) {
-            Display::notice("No transactions yet. Choose Add Transaction on the dashboard to record one.");
-            Input::pause();
-            return false;
+            Display::notice("No transactions yet.");
+            return Input::pause();
         }
 
         int total = static_cast<int>(items.size());
         int pages = (total + PAGE_SIZE - 1) / PAGE_SIZE;
         if (page >= pages) page = pages - 1;
-
         int start = page * PAGE_SIZE;
-        int end = std::min(total, start + PAGE_SIZE);
+        int end = (start + PAGE_SIZE < total) ? (start + PAGE_SIZE) : total;
 
-        Display::section("Newest first  ·  Page " + std::to_string(page + 1) + "/" + std::to_string(pages));
-        for (int i = start; i < end; ++i)
-            printTransaction(i - start + 1, items[static_cast<size_t>(i)]);
+        Display::section("Newest first | Page " + std::to_string(page + 1)
+                         + "/" + std::to_string(pages));
+        for (int i = start; i < end; ++i) {
+            printTransactionRow(i - start + 1, items[static_cast<size_t>(i)]);
+        }
 
         Display::section("Actions");
-        Display::notice("1  Older    2  Newer    3  Edit    4  Delete    0  Back");
-        int action = Input::integer("Select", 0, 4);
-
-        if (action == 0) return false;
+        Display::notice("1. Older   2. Newer   3. Edit   4. Delete   0. Back");
+        int action = 0;
+        InputStatus s = Input::readInt("Select", 0, 4, action);
+        if (s != InputStatus::Ok || action == 0) return s;
         if (action == 1) { if (page + 1 < pages) ++page; continue; }
         if (action == 2) { if (page > 0) --page; continue; }
 
-        int pick = Input::integer("Row number on this page", 1, end - start);
-        const auto& target = items[static_cast<size_t>(start + pick - 1)];
+        int pick = 0;
+        s = Input::readInt("Row number on this page", 1, end - start, pick);
+        if (s != InputStatus::Ok) return s;
+        const FinanceService::TransactionItem& target = items[static_cast<size_t>(start + pick - 1)];
 
         if (action == 3) {
-            return editSelectedTransaction(target, message);
+            Display::title(target.isIncome ? "Edit Income" : "Edit Expense");
+            bool isIncome = target.isIncome;
+            Date date;
+            int walletId = NULL_ID, sourceId = NULL_ID;
+            Currency amount;
+            std::string desc;
+            s = askFields(false, isIncome, date, walletId, sourceId, amount, desc, message);
+            if (s != InputStatus::Ok) return s;
+
+            changed = isIncome
+                ? FinanceService::updateIncome(target.id, Income(date, amount, sourceId, walletId, desc, target.ruleId))
+                : FinanceService::updateExpense(target.id, Expense(date, amount, sourceId, walletId, desc, target.ruleId));
+            message = changed ? "Transaction updated." : "Could not update transaction.";
+            return InputStatus::Ok;
         }
-        if (action == 4) {
-            if (Input::integer("Delete this transaction? [1] Delete  [0] Keep", 0, 1) == 0)
-                continue;
-            bool ok = target.isIncome
-                ? FinanceService::deleteIncome(target.id)
-                : FinanceService::deleteExpense(target.id);
-            message = ok ? "Transaction deleted." : "Could not delete transaction.";
-            return ok;
-        }
+
+        int confirm = 0;
+        s = Input::readInt("Delete this transaction? [1] Delete  [0] Keep", 0, 1, confirm);
+        if (s != InputStatus::Ok) return s;
+        if (confirm == 0) continue;
+
+        changed = target.isIncome ? FinanceService::deleteIncome(target.id)
+                                  : FinanceService::deleteExpense(target.id);
+        message = changed ? "Transaction deleted." : "Could not delete transaction.";
+        return InputStatus::Ok;
     }
 }
 

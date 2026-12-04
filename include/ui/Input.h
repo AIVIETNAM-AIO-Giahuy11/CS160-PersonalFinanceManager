@@ -1,33 +1,30 @@
-// include/ui/Input.h
 #pragma once
-#ifndef Input_h
-#define Input_h
 #include "core/Currency.h"
 #include "core/DataContainer.h"
 #include "core/Date.h"
-#include "ui/Display.h"
+#include "domain/general.h"
 #include <string>
 
-struct CancelInput {};
-struct EndInput {};
+// Explicit outcome for keyboard reads (replaces throwing CancelInput / EndInput, Topic 2 & 5).
+enum class InputStatus {
+    Ok,
+    Cancel,
+    Eof
+};
 
 namespace Input {
-    constexpr size_t NAME_LIMIT = 80;
-    constexpr size_t DESCRIPTION_LIMIT = 240;
 
-    std::string line(const std::string& label);
-    int integer(const std::string& label, int low, int high);
-    Date date(const std::string& label, bool optional, const Date& fallback, const Date& earliest = Date());
-    Currency amount(const std::string& label = "Amount in VND (e.g. 50000, 50k, 1m)");
-    std::string description(const std::string& label = "Description");
-    void pause(const std::string& label = "Press Enter to return to the dashboard");
+InputStatus readLine(const std::string& label, std::string& out);
+InputStatus readInt(const std::string& label, int low, int high, int& out);
+InputStatus readDate(const std::string& label, bool optional, const Date& fallback,
+                     const Date& earliest, Date& out);
+InputStatus readAmount(const std::string& label, Currency& out);
+InputStatus readDescription(const std::string& label, std::string& out);
+InputStatus pause(const std::string& label = "Press Enter to return to dashboard");
 
-    template <typename T>
-    int chooseItem(const DataContainer<T>& list, const std::string& label) {
-        Display::section(label);
-        Display::itemList(list);
-        int choice = integer("Item number", 1, static_cast<int>(list.size()));
-        return list.atIndex(static_cast<size_t>(choice - 1)).Id();
-    }
-}
-#endif 
+// Pick a wallet / income source / expense category by 1-based row number and return its ID.
+InputStatus chooseWallet(const std::string& label, bool allowAll, int& outId);
+InputStatus chooseIncomeSource(const std::string& label, int& outId);
+InputStatus chooseExpenseCategory(const std::string& label, int& outId);
+
+} // namespace Input

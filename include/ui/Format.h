@@ -1,21 +1,25 @@
 // include/ui/Format.h
-
 #pragma once
-#ifndef Format_h
-#define Format_h
 #include "core/Currency.h"
 #include <string>
 
+// Semantic color roles instead of raw ANSI escape codes in UI views (Topic 2).
+enum class ColorRole {
+    Title,
+    Accent,
+    Income,
+    Expense,
+    Muted
+};
+
 namespace Format {
-    std::string trim(const std::string& text);
-    bool isPrintable(const std::string& text);
 
-    std::string ansi(const char* sequence);
-    std::string ink(const std::string& text, const char* role);
+// Wrap `text` with ANSI color codes when Terminal::hasColor() is true.
+std::string colorize(const std::string& text, ColorRole role);
 
-    std::string padRight(const std::string& text, int width);
-    std::string truncate(const std::string& text, int maxWidth);
-    std::string amountRow(const std::string& label, const std::string& amount, int width, const char* role);
-    std::string money(const Currency& amount, bool showPlus = false);
-}
-#endif
+std::string padRight(const std::string& text, int width);
+std::string truncate(const std::string& text, int maxWidth);
+std::string money(const Currency& amount, bool showPlus = false);
+std::string moneyRaw(long long amount, bool showPlus = false);
+
+} // namespace Format

@@ -1,18 +1,15 @@
-// src/ui/Input.cpp
 #include "ui/Input.h"
+#include "data/data.h"
+#include "service/FinanceService.h"
+#include "ui/Display.h"
 #include "ui/Format.h"
-#include "ui/Terminal.h"
 #include <climits>
-#include <exception>
 #include <iostream>
+#include <sstream>
 
-namespace {
-bool isCancelCommand(const std::string& text) {
-    return text == "/cancel" || text == "/huy";
-}
-
-bool tryParseInt(const std::string& raw, int& result) {
-    std::string text = Format::trim(raw);
+// Strict integer parser: rejects trailing characters and checks overflow before multiplying (Topic 5).
+static bool parseIntStrict(const std::string& raw, int& result) {
+    std::string text = FinanceService::trimText(raw);
     if (text.empty()) return false;
 
     size_t pos = 0;
@@ -21,73 +18,82 @@ bool tryParseInt(const std::string& raw, int& result) {
     if (pos >= text.size()) return false;
 
     long long value = 0;
-    long long limit = negative ? -static_cast<long long>(INT_MIN) : INT_MAX;
+    long long limit = negative ? (-static_cast<long long>(INT_MIN)) : static_cast<long long>(INT_MAX);
     for (; pos < text.size(); ++pos) {
         if (text[pos] < '0' || text[pos] > '9') return false;
-        value = value * 10 + (text[pos] - '0');
-        if (value > limit) return false;
+        int digit = text[pos] - '0';
+        if (value > (limit - digit) / 10) return false;
+        value = value * 10 + digit;
     }
     result = static_cast<int>(negative ? -value : value);
     return true;
 }
 
-std::string buildDatePrompt(const std::string& label, bool optional, const Date& fallback) {
-    std::string hint = optional
-        ? " [leave blank for no end date]"
-        : " [" + fallback.toPaddedString() + "]";
-    return label + " (dd-mm-yyyy)" + hint;
+// Parse Date using istringstream and require full token consumption (Topic 8).
+static bool parseDateStrict(const std::string& text, Date& out) {
+    std::istringstream ss(text);
+    Date parsed;
+    char extra = '\0';
+    if (!(ss >> parsed) || (ss >> extra)) return false;
+    out = parsed;
+    return true;
 }
 
-bool tryParseDate(const std::string& text, Date& out) {
-    try {
-        out = Date(text);
-        return true;
-    } catch (const std::exception&) {
-        return false;
-    }
+// Parse Currency using istringstream and require full token consumption (Topic 8).
+static bool parseAmountStrict(const std::string& text, Currency& out) {
+    std::istringstream ss(text);
+    Currency parsed;
+    char extra = '\0';
+    if (!(ss >> parsed) || (ss >> extra)) return false;
+    out = parsed;
+    return true;
 }
-
-bool tryParseAmount(const std::string& text, Currency& out) {
-    try {
-        out = Currency(text);
-        return true;
-    } catch (const std::exception&) {
-        return false;
-    }
-}
-} // namespace
 
 namespace Input {
 
-std::string line(const std::string& label) {
-    std::cout << "  " << label << Format::ink(" › ", "accent") << std::flush;
+InputStatus readLine(const std::string& label, std::string& out) {
+    std::cout << "  " << label << Format::colorize(" > ", ColorRole::Accent) << std::flush;
     std::string raw;
-    if (!Terminal::readRawLine(raw)) throw EndInput{};
-    std::string cleaned = Format::trim(raw);
-    if (isCancelCommand(cleaned)) throw CancelInput{};
-    return cleaned;
+    if (!std::getline(std::cin, raw)) return InputStatus::Eof;
+    std::string cleaned = FinanceService::trimText(raw);
+    if (cleaned == "/cancel") return InputStatus::Cancel;
+    out = cleaned;
+    return InputStatus::Ok;
 }
 
-int integer(const std::string& label, int low, int high) {
+InputStatus readInt(const std::string& label, int low, int high, int& out) {
     while (true) {
+        std::string text;
+        InputStatus status = readLine(label, text);
+        if (status != InputStatus::Ok) return status;
+
         int value = 0;
-        if (tryParseInt(line(label), value) && value >= low && value <= high)
-            return value;
-        Display::problem("Enter a whole number from " + std::to_string(low) + " to " + std::to_string(high) + ".");
+        if (parseIntStrict(text, value) && value >= low && value <= high) {
+            out = value;
+            return InputStatus::Ok;
+        }
+        Display::problem("Enter a whole number from " + std::to_string(low)
+                         + " to " + std::to_string(high) + ".");
     }
 }
 
-Date date(const std::string& label, bool optional, const Date& fallback, const Date& earliest) {
-    std::string prompt = buildDatePrompt(label, optional, fallback);
-    while (true) {
-        std::string text = line(prompt);
-        Date parsed;
+InputStatus readDate(const std::string& label, bool optional, const Date& fallback,
+                     const Date& earliest, Date& out) {
+    std::string hint = optional
+        ? " [Enter = no end date]"
+        : " [Enter = " + fallback.toPaddedString() + "]";
+    std::string prompt = label + " (dd-mm-yyyy)" + hint;
 
+    while (true) {
+        std::string text;
+        InputStatus status = readLine(prompt, text);
+        if (status != InputStatus::Ok) return status;
+
+        Date parsed;
         if (text.empty()) {
-            if (optional) return Date(31, 12, Date::MAX_YEAR);
-            parsed = fallback;
-        } else if (!tryParseDate(text, parsed)) {
-            Display::problem("Enter a valid date in dd-mm-yyyy format (e.g. 19-11-2026).");
+            parsed = optional ? Date(31, 12, Date::MAX_YEAR) : fallback;
+        } else if (!parseDateStrict(text, parsed)) {
+            Display::problem("Enter a valid date in dd-mm-yyyy format (e.g. 04-12-2026).");
             continue;
         }
 
@@ -95,14 +101,19 @@ Date date(const std::string& label, bool optional, const Date& fallback, const D
             Display::problem("Date must be on or after " + earliest.toPaddedString() + ".");
             continue;
         }
-        return parsed;
+        out = parsed;
+        return InputStatus::Ok;
     }
 }
 
-Currency amount(const std::string& label) {
+InputStatus readAmount(const std::string& label, Currency& out) {
     while (true) {
+        std::string text;
+        InputStatus status = readLine(label, text);
+        if (status != InputStatus::Ok) return status;
+
         Currency value;
-        if (!tryParseAmount(line(label), value)) {
+        if (!parseAmountStrict(text, value)) {
             Display::problem("Invalid amount. Examples: 50000, 500.000, 50k, 2m.");
             continue;
         }
@@ -110,21 +121,62 @@ Currency amount(const std::string& label) {
             Display::problem("Amount must be greater than 0 VND.");
             continue;
         }
-        return value;
+        out = value;
+        return InputStatus::Ok;
     }
 }
 
-std::string description(const std::string& label) {
+InputStatus readDescription(const std::string& label, std::string& out) {
     while (true) {
-        std::string text = line(label);
-        if (text.size() <= DESCRIPTION_LIMIT && Format::isPrintable(text))
-            return text;
-        Display::problem("Use one printable line up to " + std::to_string(DESCRIPTION_LIMIT) + " bytes.");
+        std::string text;
+        InputStatus status = readLine(label, text);
+        if (status != InputStatus::Ok) return status;
+        if (FinanceService::isValidDescription(text)) {
+            out = text;
+            return InputStatus::Ok;
+        }
+        Display::problem("Use printable ASCII up to "
+                         + std::to_string(FinanceService::DESCRIPTION_LIMIT) + " characters.");
     }
 }
 
-void pause(const std::string& label) {
-    line(label);
+InputStatus pause(const std::string& label) {
+    std::string ignored;
+    return readLine(label, ignored);
+}
+
+InputStatus chooseWallet(const std::string& label, bool allowAll, int& outId) {
+    Display::section(label);
+    if (allowAll) Display::notice("0. All wallets");
+    Display::walletList(Data::wallet);
+
+    int low = allowAll ? 0 : 1;
+    int choice = 0;
+    InputStatus status = readInt("Wallet number", low, Data::wallet.size(), choice);
+    if (status != InputStatus::Ok) return status;
+
+    outId = (choice == 0) ? NULL_ID : Data::wallet.atIndex(static_cast<size_t>(choice - 1)).Id();
+    return InputStatus::Ok;
+}
+
+InputStatus chooseIncomeSource(const std::string& label, int& outId) {
+    Display::section(label);
+    Display::incomeSourceList(Data::incomeSource);
+    int choice = 0;
+    InputStatus status = readInt("Source number", 1, Data::incomeSource.size(), choice);
+    if (status != InputStatus::Ok) return status;
+    outId = Data::incomeSource.atIndex(static_cast<size_t>(choice - 1)).Id();
+    return InputStatus::Ok;
+}
+
+InputStatus chooseExpenseCategory(const std::string& label, int& outId) {
+    Display::section(label);
+    Display::expenseCategoryList(Data::expenseCategory);
+    int choice = 0;
+    InputStatus status = readInt("Category number", 1, Data::expenseCategory.size(), choice);
+    if (status != InputStatus::Ok) return status;
+    outId = Data::expenseCategory.atIndex(static_cast<size_t>(choice - 1)).Id();
+    return InputStatus::Ok;
 }
 
 } // namespace Input
