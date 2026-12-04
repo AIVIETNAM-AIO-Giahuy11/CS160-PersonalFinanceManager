@@ -1,110 +1,98 @@
-// src/main.cpp
 #include "core/Date.h"
 #include "data/data.h"
 #include "service/FinanceService.h"
 #include "service/RecurringService.h"
 #include "service/StorageService.h"
-#include "ui/Console.h"
 #include "ui/DashboardView.h"
+#include "ui/Display.h"
+#include "ui/Input.h"
 #include "ui/MasterDataView.h"
 #include "ui/RecurringView.h"
 #include "ui/ReportView.h"
+#include "ui/Terminal.h"
 #include "ui/TransactionView.h"
 #include <iostream>
-#include <new>
 #include <string>
 
-using std::string;
+static const std::string DATA_PATH = "PFM.dat";
 
-namespace {
-const char* DATA_PATH = "PFM.dat";
-
-bool saveChanges() {
-    string error;
+// Retry loop so a transient disk error never silently drops in-memory changes.
+static bool saveChanges() {
+    std::string error;
     while (!StorageService::serializeData(DATA_PATH, error)) {
         Display::problem(error);
-        Display::notice("Your latest changes are still in memory. Check the folder and try again.");
-        try {
-            if (Input::integer("[1] Retry save    [0] Exit and discard unsaved changes", 0, 1) == 0)
-                return false;
-        } catch (const CancelInput&) {
-            // Giữ nguyên vòng lặp cho tới khi lưu được hoặc xác nhận thoát
-        } catch (const EndInput&) {
-            return false;
-        }
+        int retry = 0;
+        InputStatus s = Input::readInt("[1] Retry save   [0] Exit without saving", 0, 1, retry);
+        if (s != InputStatus::Ok || retry == 0) return false;
     }
     return true;
 }
 
-int runApp() {
-    string message, error;
-    if (!StorageService::lockData(DATA_PATH, error)) {
+int main() {
+    Terminal::start();
+    std::string message;
+    std::string error;
+
+    // 1. Load saved binary data on startup (Session Persistence).
+    StorageService::LoadStatus loadStatus = StorageService::deserializeData(DATA_PATH, error);
+    if (loadStatus == StorageService::LoadStatus::LoadError) {
         Display::problem(error);
+        Terminal::finish();
         return 1;
     }
-
-    auto status = StorageService::deserializeData(DATA_PATH, error);
-    if (status == StorageService::LoadStatus::LoadError) {
-        Display::problem(error);
-        return 1;
-    }
-
-    if (status == StorageService::LoadStatus::Missing) {
+    if (loadStatus == StorageService::LoadStatus::Missing) {
         FinanceService::seedDefaultMasterData();
-        message = "Press 1 to record your first transaction.";
+        message = "Welcome! Default wallets and categories created.";
     }
 
+    // 2. Apply due recurring transactions for the current month without duplicates.
     int posted = RecurringService::syncForCurrentMonth(Date::today());
     if (posted < 0) {
-        Display::problem("Could not process this month's recurring transactions.");
+        Display::problem("Could not sync recurring transactions (limit reached).");
+        Terminal::finish();
         return 1;
     }
     if (posted > 0) {
-        message = "Recurring transactions posted this month: " + std::to_string(posted) + ".";
+        message = "Auto-posted recurring transactions this month: " + std::to_string(posted) + ".";
     }
-    if ((status == StorageService::LoadStatus::Missing || posted > 0) && !saveChanges()) {
+    if ((loadStatus == StorageService::LoadStatus::Missing || posted > 0) && !saveChanges()) {
+        Terminal::finish();
         return 1;
     }
 
+    // 3. Main loop: every completed action returns to the Dashboard (UI Requirement).
     while (true) {
-        try {
-            int choice = DashboardView::show(message);
-            message.clear();
-            bool changed = false;
+        int choice = 0;
+        InputStatus navStatus = DashboardView::show(message, choice);
+        if (navStatus == InputStatus::Eof) break;
+        if (navStatus == InputStatus::Cancel) continue;
 
-            switch (choice) {
-            case 0: return 0;
-            case 1: changed = TransactionView::recordTransaction(message); break;
-            case 2: changed = TransactionView::showHistory(message); break;
-            case 3: changed = RecurringView::show(message); break;
-            case 4: changed = MasterDataView::show(MasterDataView::Kind::Wallet, message); break;
-            case 5: changed = MasterDataView::show(MasterDataView::Kind::IncomeSource, message); break;
-            case 6: changed = MasterDataView::show(MasterDataView::Kind::ExpenseCategory, message); break;
-            case 7: ReportView::show(); break;
-            }
+        message.clear();
+        bool changed = false;
+        InputStatus actionStatus = InputStatus::Ok;
 
-            if (changed && !saveChanges()) return 1;
-        } catch (const CancelInput&) {
-            message = "Back on the dashboard.";
+        if (choice == 0) break;
+        else if (choice == 1) actionStatus = TransactionView::recordTransaction(changed, message);
+        else if (choice == 2) actionStatus = TransactionView::showHistory(changed, message);
+        else if (choice == 3) actionStatus = RecurringView::show(changed, message);
+        else if (choice == 4) actionStatus = MasterDataView::show(MasterDataView::Kind::Wallet, changed, message);
+        else if (choice == 5) actionStatus = MasterDataView::show(MasterDataView::Kind::IncomeSource, changed, message);
+        else if (choice == 6) actionStatus = MasterDataView::show(MasterDataView::Kind::ExpenseCategory, changed, message);
+        else if (choice == 7) actionStatus = ReportView::show();
+
+        if (actionStatus == InputStatus::Eof) break;
+        if (actionStatus == InputStatus::Cancel && message.empty()) {
+            message = "Returned to dashboard.";
+        }
+        if (changed && !saveChanges()) {
+            Data::clearAll();
+            Terminal::finish();
+            return 1;
         }
     }
-}
-} // namespace
 
-int main() {
-    Terminal::start();
-    int exitCode = 0;
-    try {
-        exitCode = runApp();
-    } catch (const EndInput&) {
-        // Dữ liệu sau mỗi thao tác thành công đã được lưu xuống đĩa
-    } catch (const std::bad_alloc&) {
-        Display::problem("There is not enough memory to continue.");
-        exitCode = 1;
-    }
     Data::clearAll();
-    StorageService::unlockData();
-    std::cout << '\n' << std::flush;
+    std::cout << "\nGoodbye!\n";
     Terminal::finish();
-    return exitCode;
+    return 0;
 }
