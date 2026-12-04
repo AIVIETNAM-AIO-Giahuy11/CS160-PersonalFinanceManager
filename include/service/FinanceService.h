@@ -2,17 +2,33 @@
 #include "core/Currency.h"
 #include "core/Date.h"
 #include "core/DynamicArray.h"
-#include "data\data.h"
+#include "data/data.h"
 #include <string>
 
 namespace FinanceService {
 
-constexpr size_t NAME_LIMIT = 80;
-constexpr size_t DESCRIPTION_LIMIT = 240;
-constexpr size_t ITEM_LIMIT = 10000;
-constexpr size_t TRANSACTION_LIMIT = 1000000;
-constexpr size_t RULE_LIMIT = 10000;
+// Shared validation bounds (all signed int to avoid signed/unsigned comparisons).
+constexpr int NAME_LIMIT = 80;
+constexpr int DESCRIPTION_LIMIT = 240;
+constexpr int ITEM_LIMIT = 10000;
+constexpr int TRANSACTION_LIMIT = 1000000;
+constexpr int RULE_LIMIT = 10000;
+constexpr long long MAX_TOTAL_VND = 10'000'000'000'000'000LL;
 
+// Text validation helpers.
+std::string trimText(const std::string& text);
+bool isPrintable(const std::string& text);
+bool isValidDescription(const std::string& text);
+
+// Reference-integrity checks before deleting master data.
+bool isWalletInUse(int id);
+bool isIncomeSourceInUse(int id);
+bool isExpenseCategoryInUse(int id);
+
+// Overflow guard before committing new income/expense amounts.
+bool canAddAmounts(const Currency& income, const Currency& expense);
+
+// Flat view of an Income or Expense record for UI display.
 struct TransactionItem {
     int id = NULL_ID;
     bool isIncome = true;
@@ -28,40 +44,31 @@ struct DashboardSummary {
     Currency totalBalance;
     Currency monthIncome;
     Currency monthExpense;
-    DynamicArray<Currency> walletBalances;      // khớp chỉ số với Data::wallet
-    DynamicArray<TransactionItem> recent;       // tối đa 2 giao dịch gần nhất
+    DynamicArray<Currency> walletBalances;
+    DynamicArray<TransactionItem> recent;
 };
 
-// Kiểm tra chuỗi & danh mục
-std::string trimText(const std::string& text);
-bool isPrintable(const std::string& text);
-bool isValidDescription(const std::string& desc);
-
-// Khởi tạo dữ liệu mẫu cho lần chạy đầu tiên
 void seedDefaultMasterData();
 
-// Quản lý Master Data (Ví / Nguồn thu / Danh mục chi)
+// Master data CRUD.
 bool addWallet(const std::string& name);
 bool renameWallet(int id, const std::string& name);
-bool isWalletInUse(int id);
 bool deleteWallet(int id);
 
 bool addIncomeSource(const std::string& name);
 bool renameIncomeSource(int id, const std::string& name);
-bool isIncomeSourceInUse(int id);
 bool deleteIncomeSource(int id);
 
 bool addExpenseCategory(const std::string& name);
 bool renameExpenseCategory(int id, const std::string& name);
-bool isExpenseCategoryInUse(int id);
 bool deleteExpenseCategory(int id);
 
-// Tra cứu tên hiển thị an toàn từ ID
+// Safe ID-to-name lookup (never throws if an ID is missing).
 std::string walletName(int id);
 std::string incomeSourceName(int id);
 std::string expenseCategoryName(int id);
 
-// Quản lý giao dịch Thu / Chi
+// Transaction CRUD.
 bool addIncome(const Income& tx);
 bool addExpense(const Expense& tx);
 bool updateIncome(int id, const Income& tx);
@@ -69,7 +76,7 @@ bool updateExpense(int id, const Expense& tx);
 bool deleteIncome(int id);
 bool deleteExpense(int id);
 
-// Truy vấn cho Dashboard & Lịch sử
+// Aggregated views.
 DashboardSummary getDashboardSummary(const Date& today);
 DynamicArray<TransactionItem> getAllTransactionsSorted();
 

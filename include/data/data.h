@@ -1,10 +1,10 @@
 #pragma once
 #include "core/DataContainer.h"
 #include "domain/general.h"
+#include <string>
 
 namespace Data
 {
-    /* inline keyword for shared variable */
     inline DataContainer<Wallet> wallet;
     inline DataContainer<IncomeSource> incomeSource;
     inline DataContainer<ExpenseCategory> expenseCategory;
@@ -22,6 +22,11 @@ namespace Data
         recurringIncome.clear();
         recurringExpense.clear();
     }
-    // void serializeData();
-    // void deserializeData();
+
+    inline const std::string SAVE_PATH = "PFM.dat";
+    inline bool autoSave = true;
+
+    void serializeData();
+    void deserializeData();
+    void saveIfAuto();
 }

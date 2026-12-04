@@ -1,7 +1,9 @@
-// include/ui/RecurringView.h
 #pragma once
+#include "ui/Input.h"
 #include <string>
 
 namespace RecurringView {
-    bool show(std::string& message);
-}
+
+InputStatus show(bool& changed, std::string& message);
+
+} // namespace RecurringView

@@ -1,4 +1,3 @@
-// include/service/ReportService.h
 #pragma once
 #include "core/Currency.h"
 #include "core/Date.h"
@@ -23,10 +22,10 @@ struct BreakdownItem {
 struct DateRangeReport {
     Date from;
     Date to;
-    int walletFilterId = NULL_ID;       // NULL_ID = tất cả các ví
+    int walletFilterId = NULL_ID;   // NULL_ID means all wallets
     int matchCount = 0;
     Totals total;
-    DynamicArray<Totals> byWallet;      // khớp chỉ số với Data::wallet
+    DynamicArray<Totals> byWallet;  // Index matches Data::wallet.atIndex(i)
 };
 
 struct YearSummary {

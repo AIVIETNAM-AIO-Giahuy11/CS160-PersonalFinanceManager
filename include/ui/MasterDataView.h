@@ -1,13 +1,15 @@
-// include/ui/MasterDataView.h
 #pragma once
+#include "ui/Input.h"
 #include <string>
 
 namespace MasterDataView {
-    enum class Kind {
-        Wallet,
-        IncomeSource,
-        ExpenseCategory
-    };
 
-    bool show(Kind kind, std::string& message);
-}
+enum class Kind {
+    Wallet,
+    IncomeSource,
+    ExpenseCategory
+};
+
+InputStatus show(Kind kind, bool& changed, std::string& message);
+
+} // namespace MasterDataView

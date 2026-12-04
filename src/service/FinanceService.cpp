@@ -1,202 +1,212 @@
-// src/service/FinanceService.cpp
 #include "service/FinanceService.h"
-#include <algorithm>
+#include "service/ReportService.h"
+#include "manager/WalletManager.h"
+#include "manager/IncomeSourceManager.h"
+#include "manager/ExpenseCategoryManager.h"
+#include <cctype>
 
-namespace {
-std::string toLowerKey(const std::string& raw) {
-    std::string key = FinanceService::trimText(raw);
-    for (char& c : key) {
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+// Convert ASCII letters to lowercase for case-insensitive duplicate checks.
+static std::string toLowerKey(const std::string& name) {
+    std::string key = FinanceService::trimText(name);
+    for (size_t i = 0; i < key.size(); ++i) {
+        key[i] = static_cast<char>(std::tolower(static_cast<unsigned char>(key[i])));
     }
     return key;
 }
 
-template <typename T>
-bool isAllowedName(const DataContainer<T>& list, const std::string& name, int exceptId) {
-    std::string trimmed = FinanceService::trimText(name);
-    if (trimmed.empty() || trimmed.size() > FinanceService::NAME_LIMIT) return false;
-    if (!FinanceService::isPrintable(trimmed)) return false;
+static bool validName(const std::string& name) {
+    int len = static_cast<int>(name.size());
+    return len > 0 && len <= FinanceService::NAME_LIMIT && FinanceService::isPrintable(name);
+}
 
-    std::string key = toLowerKey(trimmed);
-    for (const auto& entry : list) {
-        if (entry.Id() != exceptId && toLowerKey(entry.Data.Name()) == key)
-            return false;
+static bool walletTaken(const std::string& key, int exceptId) {
+    for (int i = 0; i < Data::wallet.size(); ++i) {
+        const IdData<Wallet>& e = Data::wallet.atIndex(static_cast<size_t>(i));
+        if (e.Id() != exceptId && toLowerKey(e.Data.Name()) == key) return true;
     }
-    return true;
+    return false;
 }
 
-template <typename T>
-bool addCategoryImpl(DataContainer<T>& list, const std::string& name) {
-    if (list.size() >= FinanceService::ITEM_LIMIT) return false;
-    if (!isAllowedName(list, name, NULL_ID)) return false;
-    list.addEntry(T(FinanceService::trimText(name)));
-    return true;
-}
-
-template <typename T>
-bool renameCategoryImpl(DataContainer<T>& list, int id, const std::string& name) {
-    if (!list.hasEntry(id)) return false;
-    if (!isAllowedName(list, name, id)) return false;
-    T updated = list.getEntry(id);
-    updated.setName(FinanceService::trimText(name));
-    list.writeEntry(id, updated);
-    return true;
-}
-
-template <typename T>
-int findIndexById(const DataContainer<T>& list, int id) {
-    int l = 0, r = static_cast<int>(list.size());
-    while (l < r) {
-        int mid = (l + r) >> 1;
-        int curId = list.atIndex(static_cast<size_t>(mid)).Id();
-        if (curId < id) l = mid + 1;
-        else if (curId > id) r = mid;
-        else return mid;
+static bool sourceTaken(const std::string& key, int exceptId) {
+    for (int i = 0; i < Data::incomeSource.size(); ++i) {
+        const IdData<IncomeSource>& e = Data::incomeSource.atIndex(static_cast<size_t>(i));
+        if (e.Id() != exceptId && toLowerKey(e.Data.Name()) == key) return true;
     }
-    return -1;
+    return false;
 }
 
-bool validIncome(const Income& tx) {
+static bool categoryTaken(const std::string& key, int exceptId) {
+    for (int i = 0; i < Data::expenseCategory.size(); ++i) {
+        const IdData<ExpenseCategory>& e = Data::expenseCategory.atIndex(static_cast<size_t>(i));
+        if (e.Id() != exceptId && toLowerKey(e.Data.Name()) == key) return true;
+    }
+    return false;
+}
+
+// Precondition overflow guard BEFORE adding (Topic 1): checks sum + extra <= MAX_TOTAL_VND.
+static bool fitsTotal(bool isIncome, int exceptId, long long extra) {
+    long long total = 0;
+    int count = isIncome ? Data::income.size() : Data::expense.size();
+    for (int i = 0; i < count; ++i) {
+        int id = isIncome ? Data::income.atIndex(static_cast<size_t>(i)).Id()
+                          : Data::expense.atIndex(static_cast<size_t>(i)).Id();
+        if (id == exceptId) continue;
+        long long val = isIncome ? Data::income.atIndex(static_cast<size_t>(i)).Data.Amount().raw()
+                                 : Data::expense.atIndex(static_cast<size_t>(i)).Data.Amount().raw();
+        if (total > FinanceService::MAX_TOTAL_VND - val) return false;
+        total += val;
+    }
+    return extra <= FinanceService::MAX_TOTAL_VND - total;
+}
+
+// Common validation shared by Income and Expense.
+static bool validTxCommon(const _transaction_base& tx) {
     return tx.Amount() > Currency(0)
+        && tx.RuleId() >= NULL_ID
         && FinanceService::isValidDescription(tx.Desc())
-        && Data::wallet.hasEntry(tx.WalletId())
-        && Data::incomeSource.hasEntry(tx.SourceId());
+        && Data::wallet.hasEntry(tx.WalletId());
 }
 
-bool validExpense(const Expense& tx) {
-    return tx.Amount() > Currency(0)
-        && FinanceService::isValidDescription(tx.Desc())
-        && Data::wallet.hasEntry(tx.WalletId())
-        && Data::expenseCategory.hasEntry(tx.SourceId());
+static bool isNewer(const FinanceService::TransactionItem& a,
+                    const FinanceService::TransactionItem& b) {
+    if (a.date != b.date) return a.date > b.date;
+    if (a.id != b.id) return a.id > b.id;
+    return a.isIncome && !b.isIncome;
 }
-
-FinanceService::TransactionItem toViewItem(int id, const Income& tx) {
-    return {id, true, tx.TransDate(), tx.Amount(), tx.SourceId(), tx.WalletId(), tx.Desc(), tx.RuleId()};
-}
-
-FinanceService::TransactionItem toViewItem(int id, const Expense& tx) {
-    return {id, false, tx.TransDate(), tx.Amount(), tx.SourceId(), tx.WalletId(), tx.Desc(), tx.RuleId()};
-}
-} // namespace
 
 namespace FinanceService {
 
 std::string trimText(const std::string& text) {
-    const char* ws = " \t\r\n\f\v";
-    size_t start = text.find_first_not_of(ws);
-    if (start == std::string::npos) return "";
-    size_t end = text.find_last_not_of(ws);
-    return text.substr(start, end - start + 1);
+    int first = 0;
+    int last = static_cast<int>(text.size()) - 1;
+    while (first <= last && std::isspace(static_cast<unsigned char>(text[first]))) ++first;
+    while (last >= first && std::isspace(static_cast<unsigned char>(text[last]))) --last;
+    if (first > last) return "";
+    return text.substr(static_cast<size_t>(first), static_cast<size_t>(last - first + 1));
 }
 
 bool isPrintable(const std::string& text) {
-    for (unsigned char c : text) {
-        if (c < 32 || c == 127) return false;
+    for (size_t i = 0; i < text.size(); ++i) {
+        unsigned char c = static_cast<unsigned char>(text[i]);
+        if (c < 32 || c > 126) return false; // Printable ASCII only
     }
     return true;
 }
 
-bool isValidDescription(const std::string& desc) {
-    return desc.size() <= DESCRIPTION_LIMIT && isPrintable(desc);
+bool isValidDescription(const std::string& text) {
+    return static_cast<int>(text.size()) <= DESCRIPTION_LIMIT && isPrintable(text);
 }
 
 void seedDefaultMasterData() {
-    if (Data::wallet.empty()) {
-        addWallet("Cash");
-        addWallet("Bank Account");
-    }
-    if (Data::incomeSource.empty()) {
-        addIncomeSource("Salary");
-        addIncomeSource("Bonus");
-    }
+    if (Data::wallet.empty()) { addWallet("Cash"); addWallet("Bank Account"); }
+    if (Data::incomeSource.empty()) { addIncomeSource("Salary"); addIncomeSource("Bonus"); }
     if (Data::expenseCategory.empty()) {
-        addExpenseCategory("Food & Dining");
-        addExpenseCategory("Transport");
-        addExpenseCategory("Housing");
+        addExpenseCategory("Food & Dining"); addExpenseCategory("Transport"); addExpenseCategory("Housing");
     }
 }
 
-bool addWallet(const std::string& name) { return addCategoryImpl(Data::wallet, name); }
-bool renameWallet(int id, const std::string& name) { return renameCategoryImpl(Data::wallet, id, name); }
+bool addWallet(const std::string& name) {
+    std::string clean = trimText(name);
+    if (Data::wallet.size() >= ITEM_LIMIT || !validName(clean) || walletTaken(toLowerKey(clean), NULL_ID))
+        return false;
+    return WalletManager::addWallet(clean);
+}
+
+bool renameWallet(int id, const std::string& name) {
+    std::string clean = trimText(name);
+    if (!validName(clean) || walletTaken(toLowerKey(clean), id)) return false;
+    return WalletManager::renameWallet(id, clean);
+}
+
+bool deleteWallet(int id) { return WalletManager::deleteWallet(id); }
+
+bool addIncomeSource(const std::string& name) {
+    std::string clean = trimText(name);
+    if (Data::incomeSource.size() >= ITEM_LIMIT || !validName(clean) || sourceTaken(toLowerKey(clean), NULL_ID))
+        return false;
+    return IncomeSourceManager::addIncomeSource(clean);
+}
+
+bool renameIncomeSource(int id, const std::string& name) {
+    std::string clean = trimText(name);
+    if (!validName(clean) || sourceTaken(toLowerKey(clean), id)) return false;
+    return IncomeSourceManager::renameIncomeSource(id, clean);
+}
+
+bool deleteIncomeSource(int id) { return IncomeSourceManager::deleteIncomeSource(id); }
+
+bool addExpenseCategory(const std::string& name) {
+    std::string clean = trimText(name);
+    if (Data::expenseCategory.size() >= ITEM_LIMIT || !validName(clean) || categoryTaken(toLowerKey(clean), NULL_ID))
+        return false;
+    return ExpenseCategoryManager::addExpenseCategory(clean);
+}
+
+bool renameExpenseCategory(int id, const std::string& name) {
+    std::string clean = trimText(name);
+    if (!validName(clean) || categoryTaken(toLowerKey(clean), id)) return false;
+    return ExpenseCategoryManager::renameExpenseCategory(id, clean);
+}
+
+bool deleteExpenseCategory(int id) { return ExpenseCategoryManager::deleteExpenseCategory(id); }
 
 bool isWalletInUse(int id) {
-    for (const auto& e : Data::income)           if (e.Data.WalletId() == id) return true;
-    for (const auto& e : Data::expense)          if (e.Data.WalletId() == id) return true;
-    for (const auto& e : Data::recurringIncome)  if (e.Data.WalletId() == id) return true;
-    for (const auto& e : Data::recurringExpense) if (e.Data.WalletId() == id) return true;
+    for (int i = 0; i < Data::income.size(); ++i)
+        if (Data::income.atIndex(static_cast<size_t>(i)).Data.WalletId() == id) return true;
+    for (int i = 0; i < Data::expense.size(); ++i)
+        if (Data::expense.atIndex(static_cast<size_t>(i)).Data.WalletId() == id) return true;
+    for (int i = 0; i < Data::recurringIncome.size(); ++i)
+        if (Data::recurringIncome.atIndex(static_cast<size_t>(i)).Data.WalletId() == id) return true;
+    for (int i = 0; i < Data::recurringExpense.size(); ++i)
+        if (Data::recurringExpense.atIndex(static_cast<size_t>(i)).Data.WalletId() == id) return true;
     return false;
 }
 
-bool deleteWallet(int id) {
-    if (!Data::wallet.hasEntry(id) || isWalletInUse(id)) return false;
-    Data::wallet.eraseEntry(id);
-    return true;
-}
-
-bool addIncomeSource(const std::string& name) { return addCategoryImpl(Data::incomeSource, name); }
-bool renameIncomeSource(int id, const std::string& name) { return renameCategoryImpl(Data::incomeSource, id, name); }
-
-bool isIncomeSourceInUse(int id) {
-    for (const auto& e : Data::income)          if (e.Data.SourceId() == id) return true;
-    for (const auto& e : Data::recurringIncome) if (e.Data.SourceId() == id) return true;
-    return false;
-}
-
-bool deleteIncomeSource(int id) {
-    if (!Data::incomeSource.hasEntry(id) || isIncomeSourceInUse(id)) return false;
-    Data::incomeSource.eraseEntry(id);
-    return true;
-}
-
-bool addExpenseCategory(const std::string& name) { return addCategoryImpl(Data::expenseCategory, name); }
-bool renameExpenseCategory(int id, const std::string& name) { return renameCategoryImpl(Data::expenseCategory, id, name); }
-
-bool isExpenseCategoryInUse(int id) {
-    for (const auto& e : Data::expense)          if (e.Data.SourceId() == id) return true;
-    for (const auto& e : Data::recurringExpense) if (e.Data.SourceId() == id) return true;
-    return false;
-}
-
-bool deleteExpenseCategory(int id) {
-    if (!Data::expenseCategory.hasEntry(id) || isExpenseCategoryInUse(id)) return false;
-    Data::expenseCategory.eraseEntry(id);
-    return true;
-}
+bool isIncomeSourceInUse(int id) { return IncomeSourceManager::isIncomeSourceInUse(id); }
+bool isExpenseCategoryInUse(int id) { return ExpenseCategoryManager::isExpenseCategoryInUse(id); }
 
 std::string walletName(int id) {
-    return Data::wallet.hasEntry(id) ? Data::wallet.getEntry(id).Name() : "[Deleted wallet]";
+    return Data::wallet.hasEntry(id) ? Data::wallet.getEntry(id).Name() : "[missing wallet]";
 }
-
 std::string incomeSourceName(int id) {
-    return Data::incomeSource.hasEntry(id) ? Data::incomeSource.getEntry(id).Name() : "[Deleted source]";
+    return Data::incomeSource.hasEntry(id) ? Data::incomeSource.getEntry(id).Name() : "[missing source]";
+}
+std::string expenseCategoryName(int id) {
+    return Data::expenseCategory.hasEntry(id) ? Data::expenseCategory.getEntry(id).Name() : "[missing category]";
 }
 
-std::string expenseCategoryName(int id) {
-    return Data::expenseCategory.hasEntry(id) ? Data::expenseCategory.getEntry(id).Name() : "[Deleted category]";
+bool canAddAmounts(const Currency& income, const Currency& expense) {
+    return fitsTotal(true, NULL_ID, income.raw()) && fitsTotal(false, NULL_ID, expense.raw());
 }
 
 bool addIncome(const Income& tx) {
     if (Data::income.size() + Data::expense.size() >= TRANSACTION_LIMIT) return false;
-    if (!validIncome(tx)) return false;
+    if (!validTxCommon(tx) || !Data::incomeSource.hasEntry(tx.SourceId())) return false;
+    if (!fitsTotal(true, NULL_ID, tx.Amount().raw())) return false;
     Data::income.addEntry(tx);
     return true;
 }
 
 bool addExpense(const Expense& tx) {
     if (Data::income.size() + Data::expense.size() >= TRANSACTION_LIMIT) return false;
-    if (!validExpense(tx)) return false;
+    if (!validTxCommon(tx) || !Data::expenseCategory.hasEntry(tx.SourceId())) return false;
+    if (!fitsTotal(false, NULL_ID, tx.Amount().raw())) return false;
     Data::expense.addEntry(tx);
     return true;
 }
 
 bool updateIncome(int id, const Income& tx) {
-    if (!Data::income.hasEntry(id) || !validIncome(tx)) return false;
+    if (!Data::income.hasEntry(id) || !validTxCommon(tx) || !Data::incomeSource.hasEntry(tx.SourceId()))
+        return false;
+    if (!fitsTotal(true, id, tx.Amount().raw())) return false;
     Data::income.writeEntry(id, tx);
     return true;
 }
 
 bool updateExpense(int id, const Expense& tx) {
-    if (!Data::expense.hasEntry(id) || !validExpense(tx)) return false;
+    if (!Data::expense.hasEntry(id) || !validTxCommon(tx) || !Data::expenseCategory.hasEntry(tx.SourceId()))
+        return false;
+    if (!fitsTotal(false, id, tx.Amount().raw())) return false;
     Data::expense.writeEntry(id, tx);
     return true;
 }
@@ -214,49 +224,47 @@ bool deleteExpense(int id) {
 }
 
 DynamicArray<TransactionItem> getAllTransactionsSorted() {
-    DynamicArray<TransactionItem> items;
-    items.reserve(Data::income.size() + Data::expense.size());
+    DynamicArray<TransactionItem> result;
+    for (int i = 0; i < Data::income.size(); ++i) {
+        const IdData<Income>& e = Data::income.atIndex(static_cast<size_t>(i));
+        result.push_back({e.Id(), true, e.Data.TransDate(), e.Data.Amount(),
+                          e.Data.SourceId(), e.Data.WalletId(), e.Data.Desc(), e.Data.RuleId()});
+    }
+    for (int i = 0; i < Data::expense.size(); ++i) {
+        const IdData<Expense>& e = Data::expense.atIndex(static_cast<size_t>(i));
+        result.push_back({e.Id(), false, e.Data.TransDate(), e.Data.Amount(),
+                          e.Data.SourceId(), e.Data.WalletId(), e.Data.Desc(), e.Data.RuleId()});
+    }
 
-    for (const auto& e : Data::income)  items.push_back(toViewItem(e.Id(), e.Data));
-    for (const auto& e : Data::expense) items.push_back(toViewItem(e.Id(), e.Data));
-
-    std::sort(items.begin(), items.end(), [](const TransactionItem& a, const TransactionItem& b) {
-        if (a.date != b.date) return a.date > b.date;
-        if (a.id != b.id) return a.id > b.id;
-        return a.isIncome && !b.isIncome;
-    });
-    return items;
+    // Insertion sort (newest first). Invariant: result[0..i-1] is sorted.
+    for (size_t i = 1; i < result.size(); ++i) {
+        TransactionItem key = result[i];
+        size_t j = i;
+        while (j > 0 && isNewer(key, result[j - 1])) {
+            result[j] = result[j - 1];
+            --j;
+        }
+        result[j] = key;
+    }
+    return result;
 }
 
 DashboardSummary getDashboardSummary(const Date& today) {
-    DashboardSummary sum;
-    sum.walletBalances.resize(Data::wallet.size(), Currency(0));
+    DashboardSummary result;
+    ReportService::DateRangeReport all = ReportService::buildDateRangeReport(Date(), today);
+    ReportService::DateRangeReport month =
+        ReportService::buildDateRangeReport(Date(1, today.month(), today.year()), today);
 
-    for (const auto& e : Data::income) {
-        const Income& tx = e.Data;
-        sum.totalBalance += tx.Amount();
-        if (tx.TransDate().year() == today.year() && tx.TransDate().month() == today.month())
-            sum.monthIncome += tx.Amount();
+    result.totalBalance = all.total.net();
+    result.monthIncome = month.total.income;
+    result.monthExpense = month.total.expense;
+    for (size_t i = 0; i < all.byWallet.size(); ++i) result.walletBalances.push_back(all.byWallet[i].net());
 
-        int idx = findIndexById(Data::wallet, tx.WalletId());
-        if (idx >= 0) sum.walletBalances[static_cast<size_t>(idx)] += tx.Amount();
+    DynamicArray<TransactionItem> txs = getAllTransactionsSorted();
+    for (size_t i = 0; i < txs.size() && result.recent.size() < 2; ++i) {
+        if (txs[i].date <= today) result.recent.push_back(txs[i]);
     }
-
-    for (const auto& e : Data::expense) {
-        const Expense& tx = e.Data;
-        sum.totalBalance -= tx.Amount();
-        if (tx.TransDate().year() == today.year() && tx.TransDate().month() == today.month())
-            sum.monthExpense += tx.Amount();
-
-        int idx = findIndexById(Data::wallet, tx.WalletId());
-        if (idx >= 0) sum.walletBalances[static_cast<size_t>(idx)] -= tx.Amount();
-    }
-
-    DynamicArray<TransactionItem> sorted = getAllTransactionsSorted();
-    size_t take = std::min<size_t>(2, sorted.size());
-    for (size_t i = 0; i < take; ++i) sum.recent.push_back(sorted[i]);
-
-    return sum;
+    return result;
 }
 
 } // namespace FinanceService

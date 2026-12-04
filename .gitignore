@@ -13,3 +13,8 @@ debug/
 
 # Testing  directory
 src/test/
+
+# Runtime data and extra build folders
+*.dat
+*.tmp
+build-pfm/

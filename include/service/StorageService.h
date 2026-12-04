@@ -1,4 +1,3 @@
-// include/service/StorageService.h
 #pragma once
 #include <string>
 
@@ -10,10 +9,10 @@ enum class LoadStatus {
     LoadError
 };
 
-bool lockData(const std::string& path, std::string& error);
-void unlockData();
-
+// Load ledger data from a binary file into Data::* containers (atomic on failure).
 LoadStatus deserializeData(const std::string& path, std::string& error);
+
+// Save all Data::* containers to a binary file using a temporary file first.
 bool serializeData(const std::string& path, std::string& error);
 
 } // namespace StorageService

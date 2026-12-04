@@ -1,7 +1,10 @@
-// include/ui/DashboardView.h
 #pragma once
+#include "ui/Input.h"
 #include <string>
 
 namespace DashboardView {
-    int show(const std::string& message);
-}
+
+// Render the main financial overview and read the user's menu choice (0-7).
+InputStatus show(const std::string& message, int& outChoice);
+
+} // namespace DashboardView

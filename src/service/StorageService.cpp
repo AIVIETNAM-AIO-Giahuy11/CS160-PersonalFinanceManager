@@ -1,35 +1,20 @@
-// src/service/StorageService.cpp
 #include "service/StorageService.h"
 #include "data/data.h"
 #include "service/FinanceService.h"
 #include <climits>
 #include <cstdint>
 #include <cstdio>
-#include <cstring>
-#include <exception>
 #include <fstream>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
-#include <cerrno>
-#include <fcntl.h>
-#include <sys/file.h>
-#include <sys/stat.h>
-#include <unistd.h>
-#endif
+// Portable binary encoding assumes 8-bit bytes (Topic 10).
+static_assert(CHAR_BIT == 8, "Binary format requires 8-bit bytes.");
 
-namespace {
-const char SIGNATURE[4] = {'P', 'F', 'M', '2'};
-
-#ifdef _WIN32
-HANDLE gSessionLock = INVALID_HANDLE_VALUE;
-#else
-int gSessionLock = -1;
-#endif
+// File layout (all multi-byte integers are Little-Endian):
+//   Header: magic "PFM!" (4 bytes) + version (1 byte)
+//   Sections in order: wallets, incomeSources, expenseCategories,
+//                      recurringIncomes, recurringExpenses, incomes, expenses
+static const char MAGIC[4] = {'P', 'F', 'M', '!'};
+static constexpr int FORMAT_VERSION = 2;
 
 struct Snapshot {
     DataContainer<Wallet> wallet;
@@ -41,346 +26,355 @@ struct Snapshot {
     DataContainer<RecurringExpense> recurringExpense;
 };
 
-/* --- Đọc / ghi kiểu nguyên thủy (little-endian) --- */
+// ---------------- Low-level Little-Endian codecs (Topic 10) ----------------
 
-void writeUInt(std::ofstream& file, uint64_t value, int width) {
+static bool writeUIntLE(std::ofstream& out, std::uint64_t value, int numBytes) {
     unsigned char bytes[8] = {};
-    for (int i = 0; i < width; ++i) {
-        bytes[i] = static_cast<unsigned char>(value & 0xFF);
-        value >>= 8;
+    for (int i = 0; i < numBytes; ++i) {
+        bytes[i] = static_cast<unsigned char>(value >> (8 * i));
     }
-    file.write(reinterpret_cast<const char*>(bytes), width);
+    out.write(reinterpret_cast<const char*>(bytes), numBytes);
+    return static_cast<bool>(out);
 }
 
-bool readUInt(std::ifstream& file, int width, uint64_t& value) {
+static bool readUIntLE(std::ifstream& in, int numBytes, std::uint64_t& value) {
     unsigned char bytes[8] = {};
-    if (!file.read(reinterpret_cast<char*>(bytes), width)) return false;
-    value = 0;
-    for (int i = width - 1; i >= 0; --i) {
-        value = (value << 8) | bytes[i];
+    if (!in.read(reinterpret_cast<char*>(bytes), numBytes)) return false;
+    std::uint64_t x = 0;
+    for (int i = 0; i < numBytes; ++i) {
+        x |= static_cast<std::uint64_t>(bytes[i]) << (8 * i);
     }
+    value = x; // Commit only after full read succeeds
     return true;
 }
 
-void writeInt32(std::ofstream& file, int32_t value) {
-    writeUInt(file, static_cast<uint32_t>(value), 4);
+static bool writeInt32LE(std::ofstream& out, std::int32_t v) {
+    return writeUIntLE(out, static_cast<std::uint32_t>(v), 4);
 }
 
-bool readInt32(std::ifstream& file, int32_t& out) {
-    uint64_t raw = 0;
-    if (!readUInt(file, 4, raw)) return false;
-    out = static_cast<int32_t>(static_cast<uint32_t>(raw));
+static bool readInt32LE(std::ifstream& in, std::int32_t& out) {
+    std::uint64_t raw = 0;
+    if (!readUIntLE(in, 4, raw)) return false;
+    out = static_cast<std::int32_t>(static_cast<std::uint32_t>(raw));
     return true;
 }
 
-bool readBoundedInt(std::ifstream& file, int maxVal, int& out) {
-    uint64_t raw = 0;
-    if (!readUInt(file, 4, raw) || raw > static_cast<uint64_t>(maxVal)) return false;
+static bool readBoundedInt(std::ifstream& in, int maxVal, int& out) {
+    std::uint64_t raw = 0;
+    if (!readUIntLE(in, 4, raw) || raw > static_cast<std::uint64_t>(maxVal)) return false;
     out = static_cast<int>(raw);
     return true;
 }
 
-void writeText(std::ofstream& file, const std::string& text) {
-    writeUInt(file, text.size(), 4);
-    if (!text.empty())
-        file.write(text.data(), static_cast<std::streamsize>(text.size()));
+// Length-prefixed string: 4-byte byte length followed by raw bytes (Topic 10).
+static bool writeString(std::ofstream& out, const std::string& text) {
+    if (!writeUIntLE(out, text.size(), 4)) return false;
+    if (!text.empty()) {
+        out.write(text.data(), static_cast<std::streamsize>(text.size()));
+    }
+    return static_cast<bool>(out);
 }
 
-bool readText(std::ifstream& file, size_t maxLen, std::string& out) {
+static bool readString(std::ifstream& in, int maxLen, std::string& out) {
     int len = 0;
-    if (!readBoundedInt(file, static_cast<int>(maxLen), len)) return false;
-    out.resize(static_cast<size_t>(len));
-    if (len == 0) return true;
-    return static_cast<bool>(file.read(&out[0], len));
+    if (!readBoundedInt(in, maxLen, len)) return false; // Validate length before allocating
+    std::string buf(static_cast<size_t>(len), '\0');
+    if (len > 0 && !in.read(&buf[0], len)) return false;
+    out = buf;
+    return true;
 }
 
-void writeDate(std::ofstream& file, const Date& d) {
-    writeUInt(file, static_cast<uint64_t>(d.day()), 1);
-    writeUInt(file, static_cast<uint64_t>(d.month()), 1);
-    writeUInt(file, static_cast<uint64_t>(d.year()), 2);
+static bool writeDate(std::ofstream& out, const Date& d) {
+    return writeUIntLE(out, static_cast<std::uint64_t>(d.day()), 1)
+        && writeUIntLE(out, static_cast<std::uint64_t>(d.month()), 1)
+        && writeUIntLE(out, static_cast<std::uint64_t>(d.year()), 2);
 }
 
-bool readDate(std::ifstream& file, Date& out) {
-    uint64_t d = 0, m = 0, y = 0;
-    if (!readUInt(file, 1, d) || !readUInt(file, 1, m) || !readUInt(file, 2, y))
-        return false;
-    try {
-        out = Date(static_cast<int>(d), static_cast<int>(m), static_cast<int>(y));
-        return true;
-    } catch (const std::exception&) {
-        return false;
+static bool readDate(std::ifstream& in, Date& out) {
+    std::uint64_t d = 0, m = 0, y = 0;
+    if (!readUIntLE(in, 1, d) || !readUIntLE(in, 1, m) || !readUIntLE(in, 2, y)) return false;
+    int day = static_cast<int>(d);
+    int month = static_cast<int>(m);
+    int year = static_cast<int>(y);
+    if (year < Date::MIN_YEAR || year > Date::MAX_YEAR) return false;
+    if (month < 1 || month > 12) return false;
+    if (day < 1 || day > Date::monthLen(month, year)) return false;
+    out = Date(day, month, year);
+    return true;
+}
+
+static bool readPositiveAmount(std::ifstream& in, Currency& out) {
+    std::uint64_t raw = 0;
+    if (!readUIntLE(in, 8, raw)) return false;
+    if (raw == 0 || raw > static_cast<std::uint64_t>(FinanceService::MAX_TOTAL_VND)) return false;
+    out = Currency(static_cast<long long>(raw));
+    return true;
+}
+
+// ---------------- Record encoders & decoders ----------------
+
+static bool writeTxRecord(std::ofstream& out, int id, const _transaction_base& tx) {
+    return writeInt32LE(out, id)
+        && writeDate(out, tx.TransDate())
+        && writeUIntLE(out, static_cast<std::uint64_t>(tx.Amount().raw()), 8)
+        && writeInt32LE(out, tx.SourceId())
+        && writeInt32LE(out, tx.WalletId())
+        && writeInt32LE(out, tx.RuleId())
+        && writeString(out, tx.Desc());
+}
+
+static bool writeRuleRecord(std::ofstream& out, int id, const _recurring_transaction_base& r) {
+    return writeInt32LE(out, id)
+        && writeUIntLE(out, static_cast<std::uint64_t>(r.Freq()), 1)
+        && writeDate(out, r.DateStr())
+        && writeDate(out, r.DateEnd())
+        && writeUIntLE(out, static_cast<std::uint64_t>(r.Amount().raw()), 8)
+        && writeInt32LE(out, r.SourceId())
+        && writeInt32LE(out, r.WalletId())
+        && writeString(out, r.Desc());
+}
+
+static bool readValidNameEntry(std::ifstream& in, int& id, std::string& name) {
+    return readBoundedInt(in, INT_MAX, id)
+        && readString(in, FinanceService::NAME_LIMIT, name)
+        && !name.empty()
+        && FinanceService::isPrintable(name);
+}
+
+static bool readTxFields(std::ifstream& in, int& id, Date& date, Currency& amt,
+                         int& sourceId, int& walletId, int& ruleId, std::string& desc) {
+    std::int32_t src = NULL_ID, wal = NULL_ID, rul = NULL_ID;
+    bool ok = readBoundedInt(in, INT_MAX, id)
+           && readDate(in, date)
+           && readPositiveAmount(in, amt)
+           && readInt32LE(in, src) && readInt32LE(in, wal) && readInt32LE(in, rul)
+           && rul >= NULL_ID
+           && readString(in, FinanceService::DESCRIPTION_LIMIT, desc)
+           && FinanceService::isValidDescription(desc);
+    if (!ok) return false;
+    sourceId = src;
+    walletId = wal;
+    ruleId = rul;
+    return true;
+}
+
+static bool readRuleFields(std::ifstream& in, int& id, Frequency& freq, Date& dStart, Date& dEnd,
+                           Currency& amt, int& sourceId, int& walletId, std::string& desc) {
+    std::uint64_t freqRaw = 0;
+    std::int32_t src = NULL_ID, wal = NULL_ID;
+    bool ok = readBoundedInt(in, INT_MAX, id)
+           && readUIntLE(in, 1, freqRaw) && freqRaw <= static_cast<std::uint64_t>(Frequency::YEARLY)
+           && readDate(in, dStart) && readDate(in, dEnd) && dEnd >= dStart
+           && readPositiveAmount(in, amt)
+           && readInt32LE(in, src) && readInt32LE(in, wal)
+           && readString(in, FinanceService::DESCRIPTION_LIMIT, desc)
+           && FinanceService::isValidDescription(desc);
+    if (!ok) return false;
+    freq = static_cast<Frequency>(freqRaw);
+    sourceId = src;
+    walletId = wal;
+    return true;
+}
+
+static bool writeSnapshot(std::ofstream& out) {
+    out.write(MAGIC, 4);
+    if (!out || !writeUIntLE(out, FORMAT_VERSION, 1)) return false;
+
+    if (!writeUIntLE(out, static_cast<std::uint64_t>(Data::wallet.size()), 4)) return false;
+    for (int i = 0; i < Data::wallet.size(); ++i) {
+        const IdData<Wallet>& e = Data::wallet.atIndex(static_cast<size_t>(i));
+        if (!writeInt32LE(out, e.Id()) || !writeString(out, e.Data.Name())) return false;
     }
-}
 
-bool readPositiveCurrency(std::ifstream& file, Currency& out) {
-    uint64_t raw = 0;
-    if (!readUInt(file, 8, raw) || raw == 0) return false;
-    try {
-        out = Currency(static_cast<long long>(raw));
-        return out > Currency(0);
-    } catch (const std::exception&) {
-        return false;
+    if (!writeUIntLE(out, static_cast<std::uint64_t>(Data::incomeSource.size()), 4)) return false;
+    for (int i = 0; i < Data::incomeSource.size(); ++i) {
+        const IdData<IncomeSource>& e = Data::incomeSource.atIndex(static_cast<size_t>(i));
+        if (!writeInt32LE(out, e.Id()) || !writeString(out, e.Data.Name())) return false;
     }
-}
 
-/* --- Đọc / ghi từng DataContainer --- */
-
-template <typename T>
-void writeCategories(std::ofstream& file, const DataContainer<T>& list) {
-    writeUInt(file, list.size(), 4);
-    for (const auto& entry : list) {
-        writeInt32(file, entry.Id());
-        writeText(file, entry.Data.Name());
+    if (!writeUIntLE(out, static_cast<std::uint64_t>(Data::expenseCategory.size()), 4)) return false;
+    for (int i = 0; i < Data::expenseCategory.size(); ++i) {
+        const IdData<ExpenseCategory>& e = Data::expenseCategory.atIndex(static_cast<size_t>(i));
+        if (!writeInt32LE(out, e.Id()) || !writeString(out, e.Data.Name())) return false;
     }
+
+    if (!writeUIntLE(out, static_cast<std::uint64_t>(Data::recurringIncome.size()), 4)) return false;
+    for (int i = 0; i < Data::recurringIncome.size(); ++i) {
+        const IdData<RecurringIncome>& e = Data::recurringIncome.atIndex(static_cast<size_t>(i));
+        if (!writeRuleRecord(out, e.Id(), e.Data)) return false;
+    }
+
+    if (!writeUIntLE(out, static_cast<std::uint64_t>(Data::recurringExpense.size()), 4)) return false;
+    for (int i = 0; i < Data::recurringExpense.size(); ++i) {
+        const IdData<RecurringExpense>& e = Data::recurringExpense.atIndex(static_cast<size_t>(i));
+        if (!writeRuleRecord(out, e.Id(), e.Data)) return false;
+    }
+
+    if (!writeUIntLE(out, static_cast<std::uint64_t>(Data::income.size()), 4)) return false;
+    for (int i = 0; i < Data::income.size(); ++i) {
+        const IdData<Income>& e = Data::income.atIndex(static_cast<size_t>(i));
+        if (!writeTxRecord(out, e.Id(), e.Data)) return false;
+    }
+
+    if (!writeUIntLE(out, static_cast<std::uint64_t>(Data::expense.size()), 4)) return false;
+    for (int i = 0; i < Data::expense.size(); ++i) {
+        const IdData<Expense>& e = Data::expense.atIndex(static_cast<size_t>(i));
+        if (!writeTxRecord(out, e.Id(), e.Data)) return false;
+    }
+    return true;
 }
 
-template <typename T>
-bool readCategories(std::ifstream& file, DataContainer<T>& list) {
+static bool readSnapshot(std::ifstream& in, Snapshot& snap) {
+    // 1. Validate magic bytes and version before reading any records (Topic 10).
+    char magic[4] = {};
+    std::uint64_t version = 0;
+    if (!in.read(magic, 4)) return false;
+    for (int i = 0; i < 4; ++i) {
+        if (magic[i] != MAGIC[i]) return false;
+    }
+    if (!readUIntLE(in, 1, version) || version != FORMAT_VERSION) return false;
+
+    // 2. Read master data lists.
     int count = 0;
-    if (!readBoundedInt(file, static_cast<int>(FinanceService::ITEM_LIMIT), count)) return false;
+    if (!readBoundedInt(in, FinanceService::ITEM_LIMIT, count)) return false;
     for (int i = 0; i < count; ++i) {
         int id = 0;
         std::string name;
-        if (!readBoundedInt(file, INT_MAX, id) ||
-            !readText(file, FinanceService::NAME_LIMIT, name) ||
-            name.empty() || !FinanceService::isPrintable(name))
+        if (!readValidNameEntry(in, id, name) || !snap.wallet.loadEntry(id, Wallet(name)))
             return false;
-        if (!list.loadEntry(id, T(name))) return false;
     }
-    return true;
-}
 
-template <typename T>
-void writeRecurringList(std::ofstream& file, const DataContainer<T>& list) {
-    writeUInt(file, list.size(), 4);
-    for (const auto& entry : list) {
-        const T& r = entry.Data;
-        writeInt32(file, entry.Id());
-        writeUInt(file, static_cast<uint64_t>(r.Freq()), 1);
-        writeDate(file, r.DateStr());
-        writeDate(file, r.DateEnd());
-        writeUInt(file, static_cast<uint64_t>(r.Amount().raw()), 8);
-        writeInt32(file, r.SourceId());
-        writeInt32(file, r.WalletId());
-        writeText(file, r.Desc());
-    }
-}
-
-template <typename T, typename CatT>
-bool readRecurringList(std::ifstream& file, DataContainer<T>& list,
-                       const DataContainer<Wallet>& wallets,
-                       const DataContainer<CatT>& cats) {
-    int count = 0;
-    if (!readBoundedInt(file, static_cast<int>(FinanceService::RULE_LIMIT), count)) return false;
+    if (!readBoundedInt(in, FinanceService::ITEM_LIMIT, count)) return false;
     for (int i = 0; i < count; ++i) {
         int id = 0;
-        uint64_t freqRaw = 0;
+        std::string name;
+        if (!readValidNameEntry(in, id, name) || !snap.incomeSource.loadEntry(id, IncomeSource(name)))
+            return false;
+    }
+
+    if (!readBoundedInt(in, FinanceService::ITEM_LIMIT, count)) return false;
+    for (int i = 0; i < count; ++i) {
+        int id = 0;
+        std::string name;
+        if (!readValidNameEntry(in, id, name) || !snap.expenseCategory.loadEntry(id, ExpenseCategory(name)))
+            return false;
+    }
+
+    // 3. Read recurring rules and validate foreign keys.
+    if (!readBoundedInt(in, FinanceService::RULE_LIMIT, count)) return false;
+    for (int i = 0; i < count; ++i) {
+        int id = 0, src = NULL_ID, wal = NULL_ID;
+        Frequency freq = Frequency::MONTHLY;
         Date dStart, dEnd;
         Currency amt;
-        int32_t sourceId = NULL_ID, walletId = NULL_ID;
         std::string desc;
-
-        if (!readBoundedInt(file, INT_MAX, id) ||
-            !readUInt(file, 1, freqRaw) || freqRaw > static_cast<uint64_t>(Frequency::YEARLY) ||
-            !readDate(file, dStart) || !readDate(file, dEnd) || dEnd < dStart ||
-            !readPositiveCurrency(file, amt) ||
-            !readInt32(file, sourceId) || !readInt32(file, walletId) ||
-            !readText(file, FinanceService::DESCRIPTION_LIMIT, desc) ||
-            !FinanceService::isValidDescription(desc))
+        if (!readRuleFields(in, id, freq, dStart, dEnd, amt, src, wal, desc)) return false;
+        if (!snap.wallet.hasEntry(wal) || !snap.incomeSource.hasEntry(src)) return false;
+        if (!snap.recurringIncome.loadEntry(id, RecurringIncome(freq, dStart, dEnd, amt, src, wal, desc)))
             return false;
-
-        if (!wallets.hasEntry(walletId) || !cats.hasEntry(sourceId)) return false;
-
-        T rule(static_cast<Frequency>(freqRaw), dStart, dEnd, amt, sourceId, walletId, desc);
-        if (!list.loadEntry(id, rule)) return false;
     }
-    return true;
-}
 
-template <typename T>
-void writeTransactions(std::ofstream& file, const DataContainer<T>& list) {
-    writeUInt(file, list.size(), 4);
-    for (const auto& entry : list) {
-        const T& tx = entry.Data;
-        writeInt32(file, entry.Id());
-        writeDate(file, tx.TransDate());
-        writeUInt(file, static_cast<uint64_t>(tx.Amount().raw()), 8);
-        writeInt32(file, tx.SourceId());
-        writeInt32(file, tx.WalletId());
-        writeInt32(file, tx.RuleId());
-        writeText(file, tx.Desc());
-    }
-}
-
-template <typename T, typename CatT>
-bool readTransactions(std::ifstream& file, DataContainer<T>& list,
-                      const DataContainer<Wallet>& wallets,
-                      const DataContainer<CatT>& cats) {
-    int count = 0;
-    if (!readBoundedInt(file, static_cast<int>(FinanceService::TRANSACTION_LIMIT), count)) return false;
+    if (!readBoundedInt(in, FinanceService::RULE_LIMIT, count)) return false;
     for (int i = 0; i < count; ++i) {
-        int id = 0;
+        int id = 0, src = NULL_ID, wal = NULL_ID;
+        Frequency freq = Frequency::MONTHLY;
+        Date dStart, dEnd;
+        Currency amt;
+        std::string desc;
+        if (!readRuleFields(in, id, freq, dStart, dEnd, amt, src, wal, desc)) return false;
+        if (!snap.wallet.hasEntry(wal) || !snap.expenseCategory.hasEntry(src)) return false;
+        if (!snap.recurringExpense.loadEntry(id, RecurringExpense(freq, dStart, dEnd, amt, src, wal, desc)))
+            return false;
+    }
+    if (snap.recurringIncome.size() + snap.recurringExpense.size() > FinanceService::RULE_LIMIT)
+        return false;
+
+    // 4. Read transactions, check totals against overflow, and reserve referenced rule IDs.
+    long long incomeTotal = 0;
+    if (!readBoundedInt(in, FinanceService::TRANSACTION_LIMIT, count)) return false;
+    for (int i = 0; i < count; ++i) {
+        int id = 0, src = NULL_ID, wal = NULL_ID, rul = NULL_ID;
         Date date;
         Currency amt;
-        int32_t sourceId = NULL_ID, walletId = NULL_ID, ruleId = NULL_ID;
         std::string desc;
-
-        if (!readBoundedInt(file, INT_MAX, id) ||
-            !readDate(file, date) ||
-            !readPositiveCurrency(file, amt) ||
-            !readInt32(file, sourceId) || !readInt32(file, walletId) ||
-            !readInt32(file, ruleId) || ruleId < NULL_ID ||
-            !readText(file, FinanceService::DESCRIPTION_LIMIT, desc) ||
-            !FinanceService::isValidDescription(desc))
-            return false;
-
-        if (!wallets.hasEntry(walletId) || !cats.hasEntry(sourceId)) return false;
-
-        T tx(date, amt, sourceId, walletId, desc, ruleId);
-        if (!list.loadEntry(id, tx)) return false;
+        if (!readTxFields(in, id, date, amt, src, wal, rul, desc)) return false;
+        if (!snap.wallet.hasEntry(wal) || !snap.incomeSource.hasEntry(src)) return false;
+        if (incomeTotal > FinanceService::MAX_TOTAL_VND - amt.raw()) return false;
+        incomeTotal += amt.raw();
+        snap.recurringIncome.reserveId(rul);
+        if (!snap.income.loadEntry(id, Income(date, amt, src, wal, desc, rul))) return false;
     }
-    return true;
-}
 
-void writeSnapshot(std::ofstream& file) {
-    file.write(SIGNATURE, 4);
-    writeCategories(file, Data::wallet);
-    writeCategories(file, Data::incomeSource);
-    writeCategories(file, Data::expenseCategory);
-    writeRecurringList(file, Data::recurringIncome);
-    writeRecurringList(file, Data::recurringExpense);
-    writeTransactions(file, Data::income);
-    writeTransactions(file, Data::expense);
-}
-
-bool readSnapshot(std::ifstream& file, Snapshot& snap) {
-    char header[4];
-    if (!file.read(header, 4) || std::memcmp(header, SIGNATURE, 4) != 0) return false;
-
-    if (!readCategories(file, snap.wallet) ||
-        !readCategories(file, snap.incomeSource) ||
-        !readCategories(file, snap.expenseCategory))
-        return false;
-
-    if (!readRecurringList(file, snap.recurringIncome, snap.wallet, snap.incomeSource) ||
-        !readRecurringList(file, snap.recurringExpense, snap.wallet, snap.expenseCategory))
-        return false;
-
-    if (!readTransactions(file, snap.income, snap.wallet, snap.incomeSource) ||
-        !readTransactions(file, snap.expense, snap.wallet, snap.expenseCategory))
-        return false;
-
+    long long expenseTotal = 0;
+    if (!readBoundedInt(in, FinanceService::TRANSACTION_LIMIT, count)) return false;
+    for (int i = 0; i < count; ++i) {
+        int id = 0, src = NULL_ID, wal = NULL_ID, rul = NULL_ID;
+        Date date;
+        Currency amt;
+        std::string desc;
+        if (!readTxFields(in, id, date, amt, src, wal, rul, desc)) return false;
+        if (!snap.wallet.hasEntry(wal) || !snap.expenseCategory.hasEntry(src)) return false;
+        if (expenseTotal > FinanceService::MAX_TOTAL_VND - amt.raw()) return false;
+        expenseTotal += amt.raw();
+        snap.recurringExpense.reserveId(rul);
+        if (!snap.expense.loadEntry(id, Expense(date, amt, src, wal, desc, rul))) return false;
+    }
     if (snap.income.size() + snap.expense.size() > FinanceService::TRANSACTION_LIMIT)
         return false;
 
-    return file.peek() == std::ifstream::traits_type::eof() && !file.bad();
+    // 5. Reject trailing junk bytes after the last declared record (Topic 10).
+    return in.peek() == std::ifstream::traits_type::eof() && !in.bad();
 }
-
-/* --- Tiện ích hệ điều hành (file tạm & kiểm tra tồn tại) --- */
-
-bool fileIsMissing(const std::string& path) {
-#ifdef _WIN32
-    return GetFileAttributesA(path.c_str()) == INVALID_FILE_ATTRIBUTES &&
-           GetLastError() == ERROR_FILE_NOT_FOUND;
-#else
-    struct stat info;
-    return stat(path.c_str(), &info) != 0 && errno == ENOENT;
-#endif
-}
-
-std::string temporaryPath(const std::string& path) {
-#ifdef _WIN32
-    return path + ".tmp." + std::to_string(GetCurrentProcessId());
-#else
-    return path + ".tmp." + std::to_string(getpid());
-#endif
-}
-
-bool replaceFile(const std::string& from, const std::string& to) {
-#ifdef _WIN32
-    return MoveFileExA(from.c_str(), to.c_str(),
-                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
-#else
-    return std::rename(from.c_str(), to.c_str()) == 0;
-#endif
-}
-} // namespace
 
 namespace StorageService {
 
-bool lockData(const std::string& path, std::string& error) {
-    error.clear();
-    const std::string lockPath = path + ".lock";
-#ifdef _WIN32
-    if (gSessionLock != INVALID_HANDLE_VALUE) {
-        error = "This session already has a ledger open.";
-        return false;
-    }
-    gSessionLock = CreateFileA(lockPath.c_str(), GENERIC_READ | GENERIC_WRITE,
-                               0, NULL, OPEN_ALWAYS, FILE_FLAG_DELETE_ON_CLOSE, NULL);
-    if (gSessionLock != INVALID_HANDLE_VALUE) return true;
-#else
-    if (gSessionLock != -1) {
-        error = "This session already has a ledger open.";
-        return false;
-    }
-    gSessionLock = open(lockPath.c_str(), O_CREAT | O_RDWR, 0600);
-    if (gSessionLock != -1 && flock(gSessionLock, LOCK_EX | LOCK_NB) == 0) return true;
-    if (gSessionLock != -1) close(gSessionLock);
-    gSessionLock = -1;
-#endif
-    error = "Could not lock " + path + ". Close any other running session and check folder permissions.";
-    return false;
-}
-
-void unlockData() {
-#ifdef _WIN32
-    if (gSessionLock != INVALID_HANDLE_VALUE) CloseHandle(gSessionLock);
-    gSessionLock = INVALID_HANDLE_VALUE;
-#else
-    if (gSessionLock != -1) close(gSessionLock);
-    gSessionLock = -1;
-#endif
-}
-
 LoadStatus deserializeData(const std::string& path, std::string& error) {
     error.clear();
-    std::ifstream file(path.c_str(), std::ios::binary);
+    std::ifstream file(path, std::ios::binary);
     if (!file) {
-        if (fileIsMissing(path)) return LoadStatus::Missing;
-        error = "Could not open ledger file: " + path;
-        return LoadStatus::LoadError;
+        return LoadStatus::Missing;
     }
 
+    // Load into a temporary Snapshot first so a corrupt file leaves Data::* untouched (Topic 8).
     Snapshot snap;
     if (!readSnapshot(file, snap)) {
-        error = "Ledger file is incomplete, damaged, or unsupported: " + path;
+        error = "Data file is incomplete, damaged, or unsupported: " + path;
         return LoadStatus::LoadError;
     }
 
-    Data::wallet           = snap.wallet;
-    Data::incomeSource     = snap.incomeSource;
-    Data::expenseCategory  = snap.expenseCategory;
-    Data::recurringIncome  = snap.recurringIncome;
-    Data::recurringExpense = snap.recurringExpense;
-    Data::income           = snap.income;
-    Data::expense          = snap.expense;
+    Data::wallet.swapWith(snap.wallet);
+    Data::incomeSource.swapWith(snap.incomeSource);
+    Data::expenseCategory.swapWith(snap.expenseCategory);
+    Data::recurringIncome.swapWith(snap.recurringIncome);
+    Data::recurringExpense.swapWith(snap.recurringExpense);
+    Data::income.swapWith(snap.income);
+    Data::expense.swapWith(snap.expense);
     return LoadStatus::Loaded;
 }
 
 bool serializeData(const std::string& path, std::string& error) {
     error.clear();
-    const std::string temp = temporaryPath(path);
-    std::ofstream file(temp.c_str(), std::ios::binary | std::ios::trunc);
+    const std::string tempPath = path + ".tmp";
+
+    // Write to a temporary file first and check close() before replacing the target (Topic 8).
+    std::ofstream file(tempPath, std::ios::binary | std::ios::trunc);
     if (!file) {
-        error = "Could not create temporary file to save " + path + ".";
+        error = "Could not create temporary file: " + tempPath;
         return false;
     }
-    writeSnapshot(file);
+    bool ok = writeSnapshot(file);
     file.close();
-    if (!file || !replaceFile(temp, path)) {
-        std::remove(temp.c_str());
-        error = "Could not save " + path + ". Check disk space and folder permissions.";
+    if (!ok || !file) {
+        std::remove(tempPath.c_str());
+        error = "Write failed while saving " + path;
+        return false;
+    }
+
+    // On Windows std::rename fails if the target exists, so remove target right before rename.
+    std::remove(path.c_str());
+    if (std::rename(tempPath.c_str(), path.c_str()) != 0) {
+        std::remove(tempPath.c_str());
+        error = "Could not replace " + path;
         return false;
     }
     return true;
