@@ -1,6 +1,8 @@
-// include/ui/ReportView.h
 #pragma once
+#include "ui/Input.h"
 
 namespace ReportView {
-    void show();
-}
+
+InputStatus show();
+
+} // namespace ReportView
