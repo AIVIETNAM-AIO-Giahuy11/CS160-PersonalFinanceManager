@@ -2,7 +2,8 @@
 #include "data/data.h"
 #include "service/FinanceService.h"
 #include "ui/Display.h"
-
+#include "ui/Sound.h"
+#include "ui/miniaudio.h"
 namespace MasterDataView {
 
 static std::string kindTitle(Kind kind) {
@@ -102,6 +103,7 @@ InputStatus show(Kind kind, bool& changed, std::string& message) {
                                              : FinanceService::renameExpenseCategory(targetId, name));
         }
         if (ok) {
+            Sound::playClick();
             changed = true;
             message = std::string(action == 1 ? "Added \"" : "Renamed to \"") + name + "\".";
             return InputStatus::Ok;

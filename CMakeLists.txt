@@ -37,3 +37,15 @@ if(MSVC)
 else()
     target_compile_options(pfm PRIVATE -Wall -Wextra -pedantic)
 endif()
+
+add_library(pfm_sound STATIC src/ui/Sound.cpp)
+target_include_directories(pfm_sound PRIVATE include)
+target_link_libraries(pfm PRIVATE pfm_sound)
+
+if(APPLE)
+    target_link_libraries(pfm_sound PRIVATE
+        "-framework CoreAudio" "-framework AudioToolbox" "-framework CoreFoundation")
+elseif(UNIX)
+    find_package(Threads REQUIRED)
+    target_link_libraries(pfm_sound PRIVATE Threads::Threads ${CMAKE_DL_LIBS} m)
+endif()

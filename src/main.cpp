@@ -11,6 +11,8 @@
 #include "ui/ReportView.h"
 #include "ui/Terminal.h"
 #include "ui/TransactionView.h"
+#include "ui/Sound.h"
+#include "ui/miniaudio.h"
 #include <iostream>
 #include <string>
 
@@ -30,6 +32,7 @@ static bool saveChanges() {
 
 int main() {
     Terminal::start();
+    Sound::start("assets/click.mp3", "assets/error.mp3");
     std::string message;
     std::string error;
 
@@ -93,6 +96,7 @@ int main() {
 
     Data::clearAll();
     std::cout << "\nGoodbye!\n";
+    Sound::finish();
     Terminal::finish();
     return 0;
 }

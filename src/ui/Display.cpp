@@ -2,6 +2,8 @@
 #include "ui/Display.h"
 #include "ui/Format.h"
 #include "ui/Terminal.h"
+#include "ui/Sound.h"
+#include "ui/miniaudio.h"
 #include <iostream>
 
 namespace Display {
@@ -23,6 +25,7 @@ void notice(const std::string& msg) {
 }
 
 void problem(const std::string& msg) {
+    Sound::playError();
     std::cout << Format::colorize("  [Error] " + msg, ColorRole::Expense) << '\n';
 }
 

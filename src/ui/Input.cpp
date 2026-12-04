@@ -3,6 +3,8 @@
 #include "service/FinanceService.h"
 #include "ui/Display.h"
 #include "ui/Format.h"
+#include "ui/Sound.h"
+#include "ui/miniaudio.h"
 #include <climits>
 #include <iostream>
 #include <sstream>
@@ -56,7 +58,10 @@ InputStatus readLine(const std::string& label, std::string& out) {
     std::string raw;
     if (!std::getline(std::cin, raw)) return InputStatus::Eof;
     std::string cleaned = FinanceService::trimText(raw);
-    if (cleaned == "/cancel") return InputStatus::Cancel;
+    if (cleaned == "/cancel") {
+        Sound::playClick();
+        return InputStatus::Cancel;
+    }
     out = cleaned;
     return InputStatus::Ok;
 }
@@ -70,6 +75,7 @@ InputStatus readInt(const std::string& label, int low, int high, int& out) {
         int value = 0;
         if (parseIntStrict(text, value) && value >= low && value <= high) {
             out = value;
+            Sound::playClick();
             return InputStatus::Ok;
         }
         Display::problem("Enter a whole number from " + std::to_string(low)
@@ -102,6 +108,7 @@ InputStatus readDate(const std::string& label, bool optional, const Date& fallba
             continue;
         }
         out = parsed;
+        Sound::playClick();
         return InputStatus::Ok;
     }
 }
@@ -122,6 +129,7 @@ InputStatus readAmount(const std::string& label, Currency& out) {
             continue;
         }
         out = value;
+        Sound::playClick();
         return InputStatus::Ok;
     }
 }
@@ -133,6 +141,7 @@ InputStatus readDescription(const std::string& label, std::string& out) {
         if (status != InputStatus::Ok) return status;
         if (FinanceService::isValidDescription(text)) {
             out = text;
+            Sound::playClick();
             return InputStatus::Ok;
         }
         Display::problem("Use printable ASCII up to "
@@ -142,6 +151,7 @@ InputStatus readDescription(const std::string& label, std::string& out) {
 
 InputStatus pause(const std::string& label) {
     std::string ignored;
+    Sound::playClick();
     return readLine(label, ignored);
 }
 
