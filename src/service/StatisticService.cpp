@@ -19,6 +19,48 @@ static StatisticService::AmountComparison compareAmounts(const Currency& current
 
 namespace StatisticService {
 
+bool setBudget(int month, int year, int categoryId, const Currency& limit) {
+    const Date start(1, month, year);
+    if (limit.raw() <= 0 || (categoryId != NULL_ID && !Data::expenseCategory.hasEntry(categoryId)))
+        return false;
+    const SpendingBudget budget{start, categoryId, limit};
+    for (const auto& entry : Data::spendingBudget) {
+        if (entry.Data.month == start && entry.Data.categoryId == categoryId) {
+            Data::spendingBudget.writeEntry(entry.Id(), budget);
+            return true;
+        }
+    }
+    if (Data::spendingBudget.size() >= BUDGET_LIMIT) return false;
+    Data::spendingBudget.addEntry(budget);
+    return true;
+}
+
+bool removeBudget(int id) {
+    if (!Data::spendingBudget.hasEntry(id)) return false;
+    Data::spendingBudget.eraseEntry(id);
+    return true;
+}
+
+BudgetReport buildBudgetReport(const SpendingBudget& budget, const Date& today) {
+    const Date from(1, budget.month.month(), budget.month.year());
+    const Date to(Date::monthLen(from.month(), from.year()), from.month(), from.year());
+    BudgetReport result;
+    result.limit = budget.limit;
+    // Include all recorded expenses in this month, including future-dated entries,
+    // so already planned spending is reserved in the daily allowance.
+    for (const auto& entry : Data::expense) {
+        const auto& tx = entry.Data;
+        if (tx.TransDate() >= from && tx.TransDate() <= to
+            && (budget.categoryId == NULL_ID || tx.SourceId() == budget.categoryId))
+            result.spent += tx.Amount();
+    }
+    result.remaining = result.limit - result.spent;
+    result.daysRemaining = today > to ? 0 : to - (today < from ? from : today) + 1;
+    if (result.daysRemaining > 0 && result.remaining.raw() > 0)
+        result.dailyAllowance = Currency(result.remaining.raw() / result.daysRemaining);
+    return result;
+}
+
 Date previousMonthStart(const Date& today) {
     Date lastDayPrevMonth = Date(1, today.month(), today.year()) - 1;
     return Date(1, lastDayPrevMonth.month(), lastDayPrevMonth.year());

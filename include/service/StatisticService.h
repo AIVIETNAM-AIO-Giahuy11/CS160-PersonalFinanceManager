@@ -3,6 +3,20 @@
 
 namespace StatisticService {
 
+inline constexpr int BUDGET_LIMIT = 10000;
+struct BudgetReport {
+    Currency limit;
+    Currency spent;
+    Currency remaining; // Negative when over budget.
+    int daysRemaining = 0;
+    Currency dailyAllowance; // Rounded down to whole VND; zero when exhausted.
+};
+
+// One budget per calendar month and category; NULL_ID covers all categories.
+bool setBudget(int month, int year, int categoryId, const Currency& limit);
+bool removeBudget(int id);
+BudgetReport buildBudgetReport(const SpendingBudget& budget, const Date& today);
+
 // Recorded cash flow for one calendar month; NULL_ID includes all wallets.
 struct MonthlyWalletReport {
     Date from;
