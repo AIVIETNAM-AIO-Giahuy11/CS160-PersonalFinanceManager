@@ -81,7 +81,7 @@ int main() {
         else if (choice == 4) actionStatus = MasterDataView::show(MasterDataView::Kind::Wallet, changed, message);
         else if (choice == 5) actionStatus = MasterDataView::show(MasterDataView::Kind::IncomeSource, changed, message);
         else if (choice == 6) actionStatus = MasterDataView::show(MasterDataView::Kind::ExpenseCategory, changed, message);
-        else if (choice == 7) actionStatus = ReportView::show();
+        else if (choice == 7) actionStatus = ReportView::show(changed, message);
 
         if (actionStatus == InputStatus::Eof) break;
         if (actionStatus == InputStatus::Cancel && message.empty()) {
