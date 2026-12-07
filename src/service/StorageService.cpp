@@ -1,6 +1,7 @@
 #include "service/StorageService.h"
 #include "data/data.h"
 #include "service/FinanceService.h"
+#include "service/StatisticService.h"
 #include <climits>
 #include <cstdint>
 #include <cstdio>
@@ -12,9 +13,10 @@ static_assert(CHAR_BIT == 8, "Binary format requires 8-bit bytes.");
 // File layout (all multi-byte integers are Little-Endian):
 //   Header: magic "PFM!" (4 bytes) + version (1 byte)
 //   Sections in order: wallets, incomeSources, expenseCategories,
-//                      recurringIncomes, recurringExpenses, incomes, expenses
+//                      recurringIncomes, recurringExpenses, incomes, expenses,
+//                      spendingBudgets (v3 only)
 static const char MAGIC[4] = {'P', 'F', 'M', '!'};
-static constexpr int FORMAT_VERSION = 2;
+static constexpr int FORMAT_VERSION = 3; // v2 files remain readable; v3 appends budgets.
 
 struct Snapshot {
     DataContainer<Wallet> wallet;
@@ -24,6 +26,7 @@ struct Snapshot {
     DataContainer<Expense> expense;
     DataContainer<RecurringIncome> recurringIncome;
     DataContainer<RecurringExpense> recurringExpense;
+    DataContainer<SpendingBudget> spendingBudget;
 };
 
 // ---------------- Low-level Little-Endian codecs (Topic 10) ----------------
@@ -221,6 +224,12 @@ static bool writeSnapshot(std::ofstream& out) {
         const IdData<Expense>& e = Data::expense.atIndex(static_cast<size_t>(i));
         if (!writeTxRecord(out, e.Id(), e.Data)) return false;
     }
+    if (!writeUIntLE(out, static_cast<std::uint64_t>(Data::spendingBudget.size()), 4)) return false;
+    for (const auto& entry : Data::spendingBudget) {
+        if (!writeInt32LE(out, entry.Id()) || !writeDate(out, entry.Data.month)
+            || !writeInt32LE(out, entry.Data.categoryId)
+            || !writeUIntLE(out, static_cast<std::uint64_t>(entry.Data.limit.raw()), 8)) return false;
+    }
     return true;
 }
 
@@ -232,7 +241,7 @@ static bool readSnapshot(std::ifstream& in, Snapshot& snap) {
     for (int i = 0; i < 4; ++i) {
         if (magic[i] != MAGIC[i]) return false;
     }
-    if (!readUIntLE(in, 1, version) || version != FORMAT_VERSION) return false;
+    if (!readUIntLE(in, 1, version) || (version != 2 && version != FORMAT_VERSION)) return false;
 
     // 2. Read master data lists.
     int count = 0;
@@ -322,6 +331,24 @@ static bool readSnapshot(std::ifstream& in, Snapshot& snap) {
     if (snap.income.size() + snap.expense.size() > FinanceService::TRANSACTION_LIMIT)
         return false;
 
+    if (version >= 3) {
+        if (!readBoundedInt(in, StatisticService::BUDGET_LIMIT, count)) return false;
+        for (int i = 0; i < count; ++i) {
+            int id = 0;
+            std::int32_t category = NULL_ID;
+            SpendingBudget budget;
+            if (!readBoundedInt(in, INT_MAX, id) || !readDate(in, budget.month)
+                || budget.month.day() != 1 || !readInt32LE(in, category)
+                || !readPositiveAmount(in, budget.limit)) return false;
+            if (category != NULL_ID && !snap.expenseCategory.hasEntry(category)) return false;
+            budget.categoryId = category;
+            for (const auto& entry : snap.spendingBudget) {
+                if (entry.Data.month == budget.month && entry.Data.categoryId == category) return false;
+            }
+            if (!snap.spendingBudget.loadEntry(id, budget)) return false;
+        }
+    }
+
     // 5. Reject trailing junk bytes after the last declared record (Topic 10).
     return in.peek() == std::ifstream::traits_type::eof() && !in.bad();
 }
@@ -349,6 +376,7 @@ LoadStatus deserializeData(const std::string& path, std::string& error) {
     Data::recurringExpense.swapWith(snap.recurringExpense);
     Data::income.swapWith(snap.income);
     Data::expense.swapWith(snap.expense);
+    Data::spendingBudget.swapWith(snap.spendingBudget);
     return LoadStatus::Loaded;
 }
 
