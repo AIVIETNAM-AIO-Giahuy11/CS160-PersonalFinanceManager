@@ -49,17 +49,88 @@ static InputStatus readYearList(DynamicArray<int>& years) {
 
 namespace ReportView {
 
-InputStatus show() {
+static InputStatus showBudgets(bool& changed, std::string& message) {
+    Date picked;
+    InputStatus s = Input::readDate("Any date in budget month", false, Date::today(), Date(), picked);
+    if (s != InputStatus::Ok) return s;
+    const Date month(1, picked.month(), picked.year());
+    Display::section("MONTHLY SPENDING BUDGETS (" + std::to_string(month.month())
+                     + "/" + std::to_string(month.year()) + ")");
+    Display::notice("All wallets. Overall and category budgets are tracked separately.");
+    Display::notice("Recorded future-dated expenses in this month are included.");
+    DynamicArray<int> ids;
+    for (const auto& entry : Data::spendingBudget) {
+        if (entry.Data.month != month) continue;
+        ids.push_back(entry.Id());
+        const auto r = StatisticService::buildBudgetReport(entry.Data, Date::today());
+        Display::section(std::to_string(ids.size()) + ". "
+            + (entry.Data.categoryId == NULL_ID ? "Overall expenses"
+                : FinanceService::expenseCategoryName(entry.Data.categoryId)));
+        printAmountLine("Monthly budget", r.limit);
+        printAmountLine("Spent", r.spent, ColorRole::Expense);
+        if (r.remaining.raw() < 0) {
+            printAmountLine("Over budget by", -r.remaining, ColorRole::Expense);
+        } else {
+            printAmountLine("Remaining", r.remaining);
+            Display::notice(r.remaining.raw() == 0 ? "Budget fully used." : "Within budget.");
+        }
+        Display::notice("Days remaining        " + std::to_string(r.daysRemaining));
+        if (r.daysRemaining > 0) {
+            printAmountLine("Available per day", r.dailyAllowance);
+        } else {
+            Display::notice("Month ended; daily allowance is not applicable.");
+        }
+    }
+    if (ids.empty()) Display::notice("No budgets set for this month.");
+    Display::notice("Daily allowance includes today, rounded down to whole VND.");
+    Display::notice("1. Set / update budget   2. Remove budget   0. Back");
+    int action = 0;
+    s = Input::readInt("Select", 0, 2, action);
+    if (s != InputStatus::Ok || action == 0) return s;
+    if (action == 2) {
+        if (ids.empty()) {
+            message = "No budget to remove for this month.";
+            return InputStatus::Ok;
+        }
+        int row = 0;
+        s = Input::readInt("Budget number", 1, static_cast<int>(ids.size()), row);
+        if (s != InputStatus::Ok) return s;
+        int confirm = 0;
+        s = Input::readInt("Remove this budget? [1] Remove [0] Keep", 0, 1, confirm);
+        if (s != InputStatus::Ok || confirm == 0) return s;
+        changed = StatisticService::removeBudget(ids[static_cast<size_t>(row - 1)]);
+    } else {
+        Display::notice("0. Overall expenses");
+        Display::expenseCategoryList(Data::expenseCategory);
+        int category = 0;
+        s = Input::readInt("Category number", 0, Data::expenseCategory.size(), category);
+        if (s != InputStatus::Ok) return s;
+        const int categoryId = category == 0 ? NULL_ID
+            : Data::expenseCategory.atIndex(static_cast<size_t>(category - 1)).Id();
+        Currency limit;
+        s = Input::readAmount("Monthly budget in VND (e.g. 4m)", limit);
+        if (s != InputStatus::Ok) return s;
+        changed = StatisticService::setBudget(month.month(), month.year(), categoryId, limit);
+    }
+    message = changed ? (action == 2 ? "Budget removed." : "Budget saved.")
+                      : "Could not update budget (limit reached).";
+    return InputStatus::Ok;
+}
+
+InputStatus show(bool& changed, std::string& message) {
+    changed = false;
     Display::title("Reports & Statistics");
     Display::notice("1. Time & Wallet-based Statistics (date range + per-wallet breakdown)");
     Display::notice("2. Annual Overview & Breakdown (one or multiple years)");
     Display::notice("3. Monthly Wallet Statistics (opening/closing balance)");
     Display::notice("4. Compare Month with Previous Month");
+    Display::notice("5. Monthly Spending Budgets (limits and daily allowance)");
     Display::notice("0. Back");
 
     int choice = 0;
-    InputStatus s = Input::readInt("Select report (0-4)", 0, 4, choice);
+    InputStatus s = Input::readInt("Select report (0-5)", 0, 5, choice);
     if (s != InputStatus::Ok || choice == 0) return s;
+    if (choice == 5) return showBudgets(changed, message);
 
     const Date today = Date::today();
 
@@ -73,7 +144,11 @@ InputStatus show() {
         s = Input::chooseWallet("Wallet filter", true, walletId);
         if (s != InputStatus::Ok) return s;
 
-        ReportService::DateRangeReport r = ReportService::buildDateRangeReport(from, to, walletId);
+        ReportService::DateRangeReport r;
+        if (!ReportService::buildDateRangeReport(from, to, r, walletId)) {
+            Display::problem("Could not build date range report. Check dates or wallet.");
+            return Input::pause();
+        }
         Display::section("DATE RANGE SUMMARY (" + from.toPaddedString() + " to " + to.toPaddedString() + ")");
         printTotals(r.total);
         Display::notice("Matched transactions  " + std::to_string(r.matchCount));
@@ -93,8 +168,11 @@ InputStatus show() {
         DynamicArray<int> years;
         s = readYearList(years);
         if (s != InputStatus::Ok) return s;
-
-        ReportService::AnnualReport r = ReportService::buildAnnualReport(years);
+        ReportService::AnnualReport r;
+        if (!ReportService::buildAnnualReport(years, r)) {
+            Display::problem("One or more selected years are outside the supported range.");
+            return Input::pause();
+        }
         Display::section("ANNUAL OVERVIEW BY YEAR");
         for (size_t i = 0; i < r.byYear.size(); ++i) {
             const ReportService::YearSummary& ys = r.byYear[i];
@@ -128,8 +206,11 @@ InputStatus show() {
         if (s != InputStatus::Ok) return s;
 
         if (choice == 3) {
-            StatisticService::MonthlyWalletReport r =
-                StatisticService::buildMonthlyReport(picked.month(), picked.year(), walletId);
+            StatisticService::MonthlyWalletReport r;
+            if (!StatisticService::buildMonthlyReport(picked.month(), picked.year(), r, walletId)) {
+                Display::problem("Could not build monthly report for the selected date/wallet.");
+                return Input::pause();
+            }
             Display::section("MONTHLY WALLET STATISTICS");
             Display::notice(r.from.toPaddedString() + " to " + r.to.toPaddedString());
             printAmountLine("Opening balance", r.openingBalance);
@@ -137,8 +218,12 @@ InputStatus show() {
             printAmountLine("Expense", r.expense);
             printAmountLine("Closing balance", r.closingBalance);
         } else {
-            StatisticService::MonthlyComparison r =
-                StatisticService::compareWithPreviousMonth(picked.month(), picked.year(), walletId);
+            StatisticService::MonthlyComparison r;
+            if (!StatisticService::compareWithPreviousMonth(picked.month(), picked.year(), r, walletId)) {
+                Display::problem("Cannot compare this month (previous month is before "
+                                 + std::to_string(Date::MIN_YEAR) + " or wallet is invalid).");
+                return Input::pause();
+            }
             Display::section("MONTH COMPARISON (" + std::to_string(r.month) + "/"
                              + std::to_string(r.year) + " vs " + std::to_string(r.previousMonth)
                              + "/" + std::to_string(r.previousYear) + ")");

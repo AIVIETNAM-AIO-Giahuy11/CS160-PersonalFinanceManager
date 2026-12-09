@@ -3,6 +3,6 @@
 
 namespace ReportView {
 
-InputStatus show();
+InputStatus show(bool& changed, std::string& message);
 
 } // namespace ReportView

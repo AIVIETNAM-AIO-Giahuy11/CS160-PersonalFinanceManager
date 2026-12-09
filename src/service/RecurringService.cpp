@@ -1,6 +1,5 @@
 #include "service/RecurringService.h"
 #include "service/FinanceService.h"
-#include "stat/handler.h"
 
 static bool isValidRuleCommon(const _recurring_transaction_base& rule) {
     int freqCode = static_cast<int>(rule.Freq());
@@ -26,6 +25,57 @@ static bool alreadyPostedExpense(int ruleId, const Date& due) {
         if (tx.RuleId() == ruleId && tx.TransDate() == due) return true;
     }
     return false;
+}
+
+// Collect all due dates of `rule` in [rule.DateStr(), min(today, rule.DateEnd())].
+static void collectDueDates(const _recurring_transaction_base& rule,
+                            const Date& today,
+                            DynamicArray<Date>& outDates) {
+    Date start = rule.DateStr();
+    Date limit = (rule.DateEnd() < today) ? rule.DateEnd() : today;
+    if (start > limit) return;
+
+    if (rule.Freq() == Frequency::DAILY) {
+        Date due = start;
+        while (true) {
+            outDates.push_back(due);
+            if (due >= limit) break;
+            due += 1;
+        }
+    } else if (rule.Freq() == Frequency::WEEKLY) {
+        Date due = start;
+        while (true) {
+            outDates.push_back(due);
+            if (limit - due < 7) break;
+            due += 7;
+        }
+    } else if (rule.Freq() == Frequency::MONTHLY) {
+        int year = start.year();
+        int month = start.month();
+        while (true) {
+            int maxDay = Date::monthLen(month, year);
+            int day = (start.day() < maxDay) ? start.day() : maxDay;
+            Date due(day, month, year);
+            if (due > limit) break;
+            outDates.push_back(due);
+            ++month;
+            if (month > 12) {
+                month = 1;
+                ++year;
+                if (year > limit.year()) break;
+            }
+        }
+    } else if (rule.Freq() == Frequency::YEARLY) {
+        int year = start.year();
+        while (year <= limit.year()) {
+            int maxDay = Date::monthLen(start.month(), year);
+            int day = (start.day() < maxDay) ? start.day() : maxDay;
+            Date due(day, start.month(), year);
+            if (due > limit) break;
+            outDates.push_back(due);
+            ++year;
+        }
+    }
 }
 
 namespace RecurringService {
@@ -79,36 +129,43 @@ int syncForCurrentMonth(const Date& today) {
     long long addedIncome = 0;
     long long addedExpense = 0;
 
-    // Check every day in the current month up to `today` so missed days still post once.
-    for (int day = 1; day <= today.day(); ++day) {
-        Date due(day, today.month(), today.year());
+    // 1. Sync all due recurring incomes from start date up to `today` without duplicates.
+    for (int i = 0; i < Data::recurringIncome.size(); ++i) {
+        const IdData<RecurringIncome>& entry = Data::recurringIncome.atIndex(static_cast<size_t>(i));
+        const RecurringIncome& rule = entry.Data;
+        DynamicArray<Date> dueDates;
+        collectDueDates(rule, today, dueDates);
 
-        for (int i = 0; i < Data::recurringIncome.size(); ++i) {
-            const IdData<RecurringIncome>& entry = Data::recurringIncome.atIndex(static_cast<size_t>(i));
-            const RecurringIncome& rule = entry.Data;
-            if (Stat::evaluateRecurringTransaction(rule, due, due) == Currency(0)) continue;
+        for (size_t k = 0; k < dueDates.size(); ++k) {
+            const Date& due = dueDates[k];
             if (alreadyPostedIncome(entry.Id(), due)) continue;
 
             int totalAfter = existingCount + static_cast<int>(pendingIncomes.size() + pendingExpenses.size());
             if (totalAfter >= FinanceService::TRANSACTION_LIMIT) return -1;
             long long amt = rule.Amount().raw();
-            if (addedIncome > FinanceService::MAX_TOTAL_VND - amt) return -1; // Overflow guard
+            if (addedIncome > FinanceService::MAX_TOTAL_VND - amt) return -1;
 
             addedIncome += amt;
             pendingIncomes.push_back(
                 Income(due, rule.Amount(), rule.SourceId(), rule.WalletId(), rule.Desc(), entry.Id()));
         }
+    }
 
-        for (int i = 0; i < Data::recurringExpense.size(); ++i) {
-            const IdData<RecurringExpense>& entry = Data::recurringExpense.atIndex(static_cast<size_t>(i));
-            const RecurringExpense& rule = entry.Data;
-            if (Stat::evaluateRecurringTransaction(rule, due, due) == Currency(0)) continue;
+    // 2. Sync all due recurring expenses from start date up to `today` without duplicates.
+    for (int i = 0; i < Data::recurringExpense.size(); ++i) {
+        const IdData<RecurringExpense>& entry = Data::recurringExpense.atIndex(static_cast<size_t>(i));
+        const RecurringExpense& rule = entry.Data;
+        DynamicArray<Date> dueDates;
+        collectDueDates(rule, today, dueDates);
+
+        for (size_t k = 0; k < dueDates.size(); ++k) {
+            const Date& due = dueDates[k];
             if (alreadyPostedExpense(entry.Id(), due)) continue;
 
             int totalAfter = existingCount + static_cast<int>(pendingIncomes.size() + pendingExpenses.size());
             if (totalAfter >= FinanceService::TRANSACTION_LIMIT) return -1;
             long long amt = rule.Amount().raw();
-            if (addedExpense > FinanceService::MAX_TOTAL_VND - amt) return -1; // Overflow guard
+            if (addedExpense > FinanceService::MAX_TOTAL_VND - amt) return -1;
 
             addedExpense += amt;
             pendingExpenses.push_back(

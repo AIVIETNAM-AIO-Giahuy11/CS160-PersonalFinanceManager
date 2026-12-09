@@ -1,7 +1,5 @@
 #include "service/ReportService.h"
-#include <stdexcept>
 
-// Linear lookup by ID on small master lists (Topic 4, avoids repeating binary search 3 times).
 static int findWalletIndex(int id) {
     for (int i = 0; i < Data::wallet.size(); ++i)
         if (Data::wallet.atIndex(static_cast<size_t>(i)).Id() == id) return i;
@@ -14,7 +12,6 @@ static int findBreakdownIndex(const DynamicArray<ReportService::BreakdownItem>& 
     return -1;
 }
 
-// Binary search on sorted years using overflow-safe midpoint (Topic 4).
 static int findYearIndex(const DynamicArray<ReportService::YearSummary>& list, int year) {
     int lo = 0, hi = static_cast<int>(list.size());
     while (lo < hi) {
@@ -27,7 +24,6 @@ static int findYearIndex(const DynamicArray<ReportService::YearSummary>& list, i
     return -1;
 }
 
-// Sort and deduplicate selected years using insertion sort (Topic 3 & Topic 4).
 static DynamicArray<int> sortUniqueYears(const DynamicArray<int>& rawYears) {
     DynamicArray<int> sorted = rawYears;
     for (size_t i = 1; i < sorted.size(); ++i) {
@@ -48,10 +44,10 @@ static DynamicArray<int> sortUniqueYears(const DynamicArray<int>& rawYears) {
 
 namespace ReportService {
 
-DateRangeReport buildDateRangeReport(const Date& from, const Date& to, int walletFilterId) {
-    if (to < from) throw std::invalid_argument("End date must be on or after start date.");
-    if (walletFilterId != NULL_ID && !Data::wallet.hasEntry(walletFilterId))
-        throw std::invalid_argument("Wallet does not exist.");
+bool buildDateRangeReport(const Date& from, const Date& to, DateRangeReport& out,
+                          int walletFilterId) {
+    if (to < from) return false;
+    if (walletFilterId != NULL_ID && !Data::wallet.hasEntry(walletFilterId)) return false;
 
     DateRangeReport report;
     report.from = from;
@@ -81,16 +77,16 @@ DateRangeReport buildDateRangeReport(const Date& from, const Date& to, int walle
         if (idx >= 0) report.byWallet[static_cast<size_t>(idx)].expense += tx.Amount();
     }
 
-    return report;
+    out = report;
+    return true;
 }
 
-AnnualReport buildAnnualReport(const DynamicArray<int>& rawYears) {
+bool buildAnnualReport(const DynamicArray<int>& rawYears, AnnualReport& out) {
     AnnualReport report;
     DynamicArray<int> years = sortUniqueYears(rawYears);
 
     for (size_t i = 0; i < years.size(); ++i) {
-        if (years[i] < Date::MIN_YEAR || years[i] > Date::MAX_YEAR)
-            throw std::invalid_argument("Year is outside supported range.");
+        if (years[i] < Date::MIN_YEAR || years[i] > Date::MAX_YEAR) return false;
         report.byYear.push_back(YearSummary{years[i], Totals{}});
     }
     for (int i = 0; i < Data::incomeSource.size(); ++i) {
@@ -124,7 +120,8 @@ AnnualReport buildAnnualReport(const DynamicArray<int>& rawYears) {
         if (cIdx >= 0) report.byCategory[static_cast<size_t>(cIdx)].amount += tx.Amount();
     }
 
-    return report;
+    out = report;
+    return true;
 }
 
-} // namespace ReportService
+}

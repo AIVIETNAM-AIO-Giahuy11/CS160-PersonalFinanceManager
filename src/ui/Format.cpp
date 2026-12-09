@@ -1,7 +1,6 @@
 // src/ui/Format.cpp
 #include "ui/Format.h"
 #include "ui/Terminal.h"
-#include <climits>
 
 // Standard 16-color ANSI codes (simple, portable across Windows, macOS, and Linux).
 static const char* ansiCode(ColorRole role) {

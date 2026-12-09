@@ -45,7 +45,6 @@ struct DashboardSummary {
     Currency monthIncome;
     Currency monthExpense;
     DynamicArray<Currency> walletBalances;
-    DynamicArray<TransactionItem> recent;
 };
 
 void seedDefaultMasterData();

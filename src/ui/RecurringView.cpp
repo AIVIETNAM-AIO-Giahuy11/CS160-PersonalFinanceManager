@@ -88,8 +88,8 @@ static InputStatus addSchedule(bool& changed, std::string& message) {
 
     changed = true;
     int posted = RecurringService::syncForCurrentMonth(Date::today());
-    if (posted < 0) message = "Schedule added, but transaction limit prevented posting this month.";
-    else if (posted > 0) message = "Schedule added and this month's transaction posted.";
+    if (posted < 0) message = "Schedule added, but transaction limit prevented posting due entries.";
+    else if (posted > 0) message = "Schedule added and auto-posted " + std::to_string(posted) + " due transaction(s).";
     else message = "Recurring schedule added.";
     return InputStatus::Ok;
 }

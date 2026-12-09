@@ -32,10 +32,13 @@ bool ExpenseCategoryManager::isExpenseCategoryInUse(int id)
 bool ExpenseCategoryManager::deleteExpenseCategory(int id)
 {
     if (!Data::expenseCategory.hasEntry(id) || isExpenseCategoryInUse(id)) return false;
+    for (int i = Data::spendingBudget.size() - 1; i >= 0; --i) {
+        const auto& entry = Data::spendingBudget.atIndex(static_cast<size_t>(i));
+        if (entry.Data.categoryId == id) Data::spendingBudget.eraseEntry(entry.Id());
+    }
     Data::expenseCategory.eraseEntry(id);
     return true;
 }
-
 std::string ExpenseCategoryManager::getExpenseCategoryNameFromId(int id)
 {
     return Data::expenseCategory.getEntry(id).Name();

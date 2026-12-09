@@ -12,7 +12,6 @@
 #include "ui/Terminal.h"
 #include "ui/TransactionView.h"
 #include "ui/Sound.h"
-#include "ui/miniaudio.h"
 #include <iostream>
 #include <string>
 
@@ -23,9 +22,7 @@ static bool saveChanges() {
     std::string error;
     while (!StorageService::serializeData(DATA_PATH, error)) {
         Display::problem(error);
-        int retry = 0;
-        InputStatus s = Input::readInt("[1] Retry save   [0] Exit without saving", 0, 1, retry);
-        if (s != InputStatus::Ok || retry == 0) return false;
+        return false;
     }
     return true;
 }
@@ -52,13 +49,15 @@ int main() {
     int posted = RecurringService::syncForCurrentMonth(Date::today());
     if (posted < 0) {
         Display::problem("Could not sync recurring transactions (limit reached).");
+        Sound :: finish();
         Terminal::finish();
         return 1;
     }
     if (posted > 0) {
-        message = "Auto-posted recurring transactions this month: " + std::to_string(posted) + ".";
+        message = "Auto-posted due recurring transactions: " + std::to_string(posted) + ".";
     }
     if ((loadStatus == StorageService::LoadStatus::Missing || posted > 0) && !saveChanges()) {
+        Sound :: finish();
         Terminal::finish();
         return 1;
     }
@@ -81,7 +80,7 @@ int main() {
         else if (choice == 4) actionStatus = MasterDataView::show(MasterDataView::Kind::Wallet, changed, message);
         else if (choice == 5) actionStatus = MasterDataView::show(MasterDataView::Kind::IncomeSource, changed, message);
         else if (choice == 6) actionStatus = MasterDataView::show(MasterDataView::Kind::ExpenseCategory, changed, message);
-        else if (choice == 7) actionStatus = ReportView::show();
+        else if (choice == 7) actionStatus = ReportView::show(changed, message);
 
         if (actionStatus == InputStatus::Eof) break;
         if (actionStatus == InputStatus::Cancel && message.empty()) {
@@ -89,6 +88,7 @@ int main() {
         }
         if (changed && !saveChanges()) {
             Data::clearAll();
+            Sound :: finish();
             Terminal::finish();
             return 1;
         }

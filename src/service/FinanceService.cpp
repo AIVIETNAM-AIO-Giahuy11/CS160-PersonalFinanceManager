@@ -251,19 +251,16 @@ DynamicArray<TransactionItem> getAllTransactionsSorted() {
 
 DashboardSummary getDashboardSummary(const Date& today) {
     DashboardSummary result;
-    ReportService::DateRangeReport all = ReportService::buildDateRangeReport(Date(), today);
-    ReportService::DateRangeReport month =
-        ReportService::buildDateRangeReport(Date(1, today.month(), today.year()), today);
+    ReportService::DateRangeReport all;
+    ReportService::DateRangeReport month;
+    ReportService::buildDateRangeReport(Date(), today, all);
+    ReportService::buildDateRangeReport(Date(1, today.month(), today.year()), today, month);
 
     result.totalBalance = all.total.net();
     result.monthIncome = month.total.income;
     result.monthExpense = month.total.expense;
     for (size_t i = 0; i < all.byWallet.size(); ++i) result.walletBalances.push_back(all.byWallet[i].net());
 
-    DynamicArray<TransactionItem> txs = getAllTransactionsSorted();
-    for (size_t i = 0; i < txs.size() && result.recent.size() < 2; ++i) {
-        if (txs[i].date <= today) result.recent.push_back(txs[i]);
-    }
     return result;
 }
 

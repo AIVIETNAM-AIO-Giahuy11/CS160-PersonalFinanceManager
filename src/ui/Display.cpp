@@ -3,7 +3,6 @@
 #include "ui/Format.h"
 #include "ui/Terminal.h"
 #include "ui/Sound.h"
-#include "ui/miniaudio.h"
 #include <iostream>
 
 namespace Display {

@@ -24,10 +24,12 @@ InputStatus show(const std::string& message, int& outChoice) {
 
     // Financial overview (Spec UI Requirement 1).
     ColorRole balColor = (sum.totalBalance < Currency(0)) ? ColorRole::Expense : ColorRole::Accent;
+    std::string monthExpText = (sum.monthExpense > Currency(0))
+        ? ("-" + Format::money(sum.monthExpense))
+        : Format::money(sum.monthExpense);
     std::cout << "  Total Balance : " << Format::colorize(Format::money(sum.totalBalance), balColor) << '\n'
               << "  This Month    : " << Format::colorize(Format::money(sum.monthIncome, true), ColorRole::Income)
-              << "  /  " << Format::colorize("-" + Format::money(sum.monthExpense), ColorRole::Expense) << '\n';
-
+              << "  /  " << Format::colorize(monthExpText, ColorRole::Expense) << '\n';
     Display::section("WALLET BALANCES");
     if (Data::wallet.empty()) {
         Display::notice("No wallets yet.");

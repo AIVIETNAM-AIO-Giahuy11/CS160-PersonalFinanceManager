@@ -4,12 +4,10 @@
 #include "ui/Display.h"
 #include "ui/Format.h"
 #include "ui/Sound.h"
-#include "ui/miniaudio.h"
 #include <climits>
 #include <iostream>
 #include <sstream>
 
-// Strict integer parser: rejects trailing characters and checks overflow before multiplying (Topic 5).
 static bool parseIntStrict(const std::string& raw, int& result) {
     std::string text = FinanceService::trimText(raw);
     if (text.empty()) return false;
@@ -24,6 +22,8 @@ static bool parseIntStrict(const std::string& raw, int& result) {
     for (; pos < text.size(); ++pos) {
         if (text[pos] < '0' || text[pos] > '9') return false;
         int digit = text[pos] - '0';
+
+        // formal value * 10 + digit <= limit
         if (value > (limit - digit) / 10) return false;
         value = value * 10 + digit;
     }
@@ -31,7 +31,6 @@ static bool parseIntStrict(const std::string& raw, int& result) {
     return true;
 }
 
-// Parse Date using istringstream and require full token consumption (Topic 8).
 static bool parseDateStrict(const std::string& text, Date& out) {
     std::istringstream ss(text);
     Date parsed;
@@ -41,7 +40,6 @@ static bool parseDateStrict(const std::string& text, Date& out) {
     return true;
 }
 
-// Parse Currency using istringstream and require full token consumption (Topic 8).
 static bool parseAmountStrict(const std::string& text, Currency& out) {
     std::istringstream ss(text);
     Currency parsed;
@@ -58,6 +56,7 @@ InputStatus readLine(const std::string& label, std::string& out) {
     std::string raw;
     if (!std::getline(std::cin, raw)) return InputStatus::Eof;
     std::string cleaned = FinanceService::trimText(raw);
+
     if (cleaned == "/cancel") {
         Sound::playClick();
         return InputStatus::Cancel;
@@ -83,11 +82,8 @@ InputStatus readInt(const std::string& label, int low, int high, int& out) {
     }
 }
 
-InputStatus readDate(const std::string& label, bool optional, const Date& fallback,
-                     const Date& earliest, Date& out) {
-    std::string hint = optional
-        ? " [Enter = no end date]"
-        : " [Enter = " + fallback.toPaddedString() + "]";
+InputStatus readDate(const std::string& label, bool optional, const Date& fallback, const Date& earliest, Date& out) {
+    std::string hint = optional ? " [Enter = no end date]" : " [Enter = " + fallback.toPaddedString() + "]";
     std::string prompt = label + " (dd-mm-yyyy)" + hint;
 
     while (true) {

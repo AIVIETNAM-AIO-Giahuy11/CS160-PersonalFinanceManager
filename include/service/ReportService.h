@@ -40,7 +40,7 @@ struct AnnualReport {
     DynamicArray<BreakdownItem> byCategory;
 };
 
-DateRangeReport buildDateRangeReport(const Date& from, const Date& to, int walletFilterId = NULL_ID);
-AnnualReport buildAnnualReport(const DynamicArray<int>& rawYears);
+bool buildDateRangeReport(const Date& from, const Date& to, DateRangeReport& out, int walletFilterId = NULL_ID);
+bool buildAnnualReport(const DynamicArray<int>& rawYears, AnnualReport& out);
 
 } // namespace ReportService
