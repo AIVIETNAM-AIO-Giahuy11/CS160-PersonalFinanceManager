@@ -393,16 +393,4 @@ bool saveIfAuto(std::string& error) {
     return saveIfAuto(SAVE_PATH, error);
 }
 
-void clearAll() {
-    Snapshot empty;
-    wallet.swapWith(empty.wallet);
-    incomeSource.swapWith(empty.incomeSource);
-    expenseCategory.swapWith(empty.expenseCategory);
-    recurringIncome.swapWith(empty.recurringIncome);
-    recurringExpense.swapWith(empty.recurringExpense);
-    income.swapWith(empty.income);
-    expense.swapWith(empty.expense);
-    spendingBudget.swapWith(empty.spendingBudget);
-}
-
 } // namespace Data
