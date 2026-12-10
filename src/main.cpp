@@ -2,7 +2,6 @@
 #include "data/data.h"
 #include "service/FinanceService.h"
 #include "service/RecurringService.h"
-#include "service/StorageService.h"
 #include "ui/DashboardView.h"
 #include "ui/Display.h"
 #include "ui/Input.h"
@@ -15,12 +14,9 @@
 #include <iostream>
 #include <string>
 
-static const std::string DATA_PATH = "PFM.dat";
-
-// Retry loop so a transient disk error never silently drops in-memory changes.
 static bool saveChanges() {
     std::string error;
-    while (!StorageService::serializeData(DATA_PATH, error)) {
+    if (!Data::serializeData(Data::SAVE_PATH, error)) {
         Display::problem(error);
         return false;
     }
@@ -34,13 +30,13 @@ int main() {
     std::string error;
 
     // 1. Load saved binary data on startup (Session Persistence).
-    StorageService::LoadStatus loadStatus = StorageService::deserializeData(DATA_PATH, error);
-    if (loadStatus == StorageService::LoadStatus::LoadError) {
+    Data::LoadStatus loadStatus = Data::deserializeData(Data::SAVE_PATH, error);
+    if (loadStatus == Data::LoadStatus::LoadError) {
         Display::problem(error);
         Terminal::finish();
         return 1;
     }
-    if (loadStatus == StorageService::LoadStatus::Missing) {
+    if (loadStatus == Data::LoadStatus::Missing) {
         FinanceService::seedDefaultMasterData();
         message = "Welcome! Default wallets and categories created.";
     }
@@ -49,15 +45,15 @@ int main() {
     int posted = RecurringService::syncForCurrentMonth(Date::today());
     if (posted < 0) {
         Display::problem("Could not sync recurring transactions (limit reached).");
-        Sound :: finish();
+        Sound::finish();
         Terminal::finish();
         return 1;
     }
     if (posted > 0) {
         message = "Auto-posted due recurring transactions: " + std::to_string(posted) + ".";
     }
-    if ((loadStatus == StorageService::LoadStatus::Missing || posted > 0) && !saveChanges()) {
-        Sound :: finish();
+    if ((loadStatus == Data::LoadStatus::Missing || posted > 0) && !saveChanges()) {
+        Sound::finish();
         Terminal::finish();
         return 1;
     }
@@ -88,7 +84,7 @@ int main() {
         }
         if (changed && !saveChanges()) {
             Data::clearAll();
-            Sound :: finish();
+            Sound::finish();
             Terminal::finish();
             return 1;
         }
