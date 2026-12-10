@@ -18,7 +18,6 @@ add_executable(pfm
     src/service/ReportService.cpp
     src/service/StatisticService.cpp
     src/service/RecurringService.cpp
-    src/service/StorageService.cpp
     src/ui/Terminal.cpp
     src/ui/Format.cpp
     src/ui/Display.cpp
