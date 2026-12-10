@@ -21,6 +21,9 @@ namespace Data
     inline DataContainer<RecurringExpense> recurringExpense;
     inline DataContainer<SpendingBudget> spendingBudget;
 
+    inline const std::string SAVE_PATH = "PFM.dat";
+    inline bool autoSave = true;
+    
     bool serializeData(const std::string& path, std::string& error);
     bool serializeData(std::string& error);
 
